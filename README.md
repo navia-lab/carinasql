@@ -27,24 +27,24 @@ yay -S carinasql-bin
 paru -S carinasql-bin
 ```
 
-Linux `x86_64` standalone binary (SQLite, PostgreSQL, MySQL, SSH, and `tree-sitter-sql` bundled): download `carinasql-<version>-linux-x86_64.tar.gz` and `SHA256SUMS` from [GitHub Releases](https://github.com/haminh7036/carinasql/releases), verify the checksum, and extract `carinasql` onto your `PATH`.
+Linux `x86_64` standalone binary (SQLite, PostgreSQL, MySQL, SSH, and `tree-sitter-sql` bundled): download `carinasql-<version>-linux-x86_64.tar.gz` and `SHA256SUMS` from [GitHub Releases](https://github.com/navia-lab/carinasql/releases), verify the checksum, and extract `carinasql` onto your `PATH`.
 
 Install from GitHub with `pip` (SQLite included):
 
 ```bash
-pip install "git+https://github.com/haminh7036/carinasql.git"
+pip install "git+https://github.com/navia-lab/carinasql.git"
 ```
 
 With optional PostgreSQL and MySQL drivers:
 
 ```bash
-pip install "carinasql[postgres,mysql] @ git+https://github.com/haminh7036/carinasql.git"
+pip install "carinasql[postgres,mysql] @ git+https://github.com/navia-lab/carinasql.git"
 ```
 
 For local development and tests:
 
 ```bash
-git clone https://github.com/haminh7036/carinasql.git
+git clone https://github.com/navia-lab/carinasql.git
 cd carinasql
 pip install -e ".[dev,postgres,mysql]"
 ```

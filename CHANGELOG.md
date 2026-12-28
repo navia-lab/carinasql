@@ -46,6 +46,6 @@ This project follows ZeroVer (`0.<minor>.<patch>`): the major version remains `0
 - Optional SSH tunneling (`asyncssh[bcrypt]`), SSL options, OS keyring credential storage, read-only connection mode, and environment badges (`[DEV]`, `[STG]`, `[PROD]`, `[RO]`).
 - Tag-triggered GitHub Actions release pipeline with ZeroVer checks, standalone Linux `x86_64` binary bundling, Arch Linux `makepkg` validation, and `carinasql-bin` AUR publishing.
 
-[Unreleased]: https://github.com/haminh7036/carinasql/compare/v0.1.1...HEAD
-[0.1.1]: https://github.com/haminh7036/carinasql/compare/v0.1.0...v0.1.1
-[0.1.0]: https://github.com/haminh7036/carinasql/releases/tag/v0.1.0
+[Unreleased]: https://github.com/navia-lab/carinasql/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/navia-lab/carinasql/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/navia-lab/carinasql/releases/tag/v0.1.0

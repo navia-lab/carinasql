@@ -59,8 +59,8 @@ def test_extract_notes(tmp_path: Path) -> None:
         "## [Unreleased]\n\n- Pending item.\n\n"
         "## [0.2.0] - 2026-12-26\n\n### Added\n\n- Feature A.\n\n"
         "## [0.1.0] - 2026-12-01\n\n- Initial.\n\n"
-        "[Unreleased]: https://github.com/haminh7036/carinasql/compare/v0.2.0...HEAD\n"
-        "[0.1.0]: https://github.com/haminh7036/carinasql/releases/tag/v0.1.0\n",
+        "[Unreleased]: https://github.com/navia-lab/carinasql/compare/v0.2.0...HEAD\n"
+        "[0.1.0]: https://github.com/navia-lab/carinasql/releases/tag/v0.1.0\n",
         encoding="utf-8",
     )
     assert release.extract_notes("0.2.0", changelog) == "### Added\n\n- Feature A."

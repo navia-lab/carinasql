@@ -50,9 +50,9 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/haminh7036/carinasql"
-Repository = "https://github.com/haminh7036/carinasql"
-Issues = "https://github.com/haminh7036/carinasql/issues"
+Homepage = "https://github.com/navia-lab/carinasql"
+Repository = "https://github.com/navia-lab/carinasql"
+Issues = "https://github.com/navia-lab/carinasql/issues"
 
 [project.scripts]
 carinasql = "carinasql.cli:main"

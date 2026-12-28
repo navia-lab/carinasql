@@ -29,7 +29,7 @@ PLACEHOLDER_RE = re.compile(r"@[A-Z0-9_]+@")
 PYPROJECT_VERSION_RE = re.compile(r'(?m)^version\s*=\s*"([^"]+)"\s*$')
 MD_REF_DEF_RE = re.compile(r"^\[[^\]]+\]:\s+")
 SPDX_TOKEN_RE = re.compile(r"\(|\)|[A-Za-z0-9.+-]+")
-REPO_URL = "https://github.com/haminh7036/carinasql"
+REPO_URL = "https://github.com/navia-lab/carinasql"
 
 GPL3_COMPATIBLE_LICENSES = frozenset(
     {
