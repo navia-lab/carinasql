@@ -11,6 +11,7 @@ from carinasql.ui.modals.common import (
     ConfirmSqlModal,
     DatabasePickerModal,
     FilePathModal,
+    HistorySelection,
     ObjectActionsModal,
     QueryHistoryModal,
     QuickJumpModal,
@@ -21,6 +22,7 @@ from carinasql.ui.modals.connection import ConnectionModal, PasswordPromptModal
 from carinasql.ui.modals.data import (
     CellDetailModal,
     EditCellModal,
+    FkLookupModal,
     InsertRowModal,
     ObjectDdlModal,
 )
@@ -51,6 +53,8 @@ __all__ = [
     "ExportConfig",
     "ExportModal",
     "FilePathModal",
+    "FkLookupModal",
+    "HistorySelection",
     "InsertRowModal",
     "ObjectActionsModal",
     "ObjectDdlModal",

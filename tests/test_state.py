@@ -93,3 +93,23 @@ def test_history_store_caps_oversized_entry(tmp_path: Path) -> None:
     store.record("c1", huge)
     entries = store.list_for("c1")
     assert entries == []
+
+
+def test_history_store_metadata_and_legacy_strings(tmp_path: Path) -> None:
+    from carinasql.state import HistoryEntry
+
+    hist_path = tmp_path / "history.json"
+    hist_path.write_text('{"c1": ["SELECT 0"]}', encoding="utf-8")
+    store = HistoryStore(hist_path)
+
+    legacy = store.list_entries_for("c1")
+    assert legacy == [HistoryEntry(sql="SELECT 0", executed_at="", database="")]
+    assert store.list_for("c1") == ["SELECT 0"]
+
+    store.record("c1", "SELECT 1", database="shop", executed_at="2026-12-28 23:00:00")
+    entries = store.list_entries_for("c1")
+    assert entries == [
+        HistoryEntry(sql="SELECT 0", executed_at="", database=""),
+        HistoryEntry(sql="SELECT 1", executed_at="2026-12-28 23:00:00", database="shop"),
+    ]
+    assert store.list_for("c1") == ["SELECT 0", "SELECT 1"]

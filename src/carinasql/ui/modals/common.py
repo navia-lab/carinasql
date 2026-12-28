@@ -4,14 +4,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.widgets import Button, Input, Label, Static
+from textual.events import Key
+from textual.widgets import Button, Input, Label, OptionList, Static, TextArea
+from textual.widgets.option_list import Option
 
 from carinasql import (
     APP_COPYRIGHT,
@@ -21,6 +23,8 @@ from carinasql import (
     APP_REPO_URL,
     __version__,
 )
+from carinasql.state import HistoryEntry
+from carinasql.ui.helpers import detect_sql_language
 from carinasql.ui.modals.base import BaseModal, _FilterListModal, validate_file_path
 
 
@@ -247,34 +251,171 @@ class DatabasePickerModal(_FilterListModal[str]):
         return item
 
 
-def _history_preview(sql: str, max_len: int = 90) -> str:
+def _history_preview(sql: str, max_len: int = 80) -> str:
     collapsed = " ".join(sql.split())
     if len(collapsed) <= max_len:
         return collapsed
     return collapsed[: max_len - 3] + "..."
 
 
-class QueryHistoryModal(_FilterListModal[str]):
-    """Filterable dialog listing persisted SQL query history (newest first)."""
+def _format_history_option(entry: HistoryEntry) -> str:
+    tags: list[str] = []
+    if entry.executed_at:
+        time_part = entry.executed_at
+        if " " in time_part:
+            date_part, clock_part = time_part.split(" ", 1)
+            time_part = f"{date_part[5:]} {clock_part[:5]}" if len(date_part) >= 10 else clock_part[:5]
+        tags.append(time_part)
+    if entry.database:
+        tags.append(entry.database)
+    prefix = f"[{' · '.join(tags)}] " if tags else ""
+    budget = max(30, 100 - len(prefix))
+    return f"{prefix}{_history_preview(entry.sql, max_len=budget)}"
 
-    filter_id = "history-filter"
-    filter_placeholder = "Filter query history..."
-    list_id = "history-list"
-    cancel_id = "btn-history-cancel"
-    ok_id = "btn-history-load"
-    ok_label = "Load"
 
-    def __init__(self, entries: list[str]) -> None:
-        super().__init__("Query History", list(reversed(entries)))
+@dataclass(slots=True)
+class HistorySelection:
+    sql: str
+    mode: Literal["replace", "insert", "new_tab"] = "replace"
 
-    def _matches(self, item: Any, needle: str) -> bool:
-        return needle in item.lower()
 
-    def _format_option(self, item: Any) -> str:
-        return _history_preview(item)
+class QueryHistoryModal(BaseModal[HistorySelection | None]):
+    """Filterable dialog listing persisted SQL query history with preview and load modes."""
 
-    def _result_value(self, item: Any) -> str:
-        return item
+    dialog_classes = "modal-dialog modal-xl modal-history"
+
+    def __init__(self, entries: Sequence[HistoryEntry | str]) -> None:
+        super().__init__("Query History")
+        normalized = [
+            e if isinstance(e, HistoryEntry) else HistoryEntry(sql=str(e))
+            for e in entries
+        ]
+        self._all_entries: list[HistoryEntry] = list(reversed(normalized))
+        self._filtered: list[HistoryEntry] = list(self._all_entries)
+
+    def compose_body(self) -> ComposeResult:
+        yield Input(
+            placeholder="Filter query history (SQL, database, time)...",
+            id="history-filter",
+        )
+        yield OptionList(id="history-list", classes="filter-list")
+        yield Static("", id="history-meta", classes="modal-meta")
+        yield Label("SQL Preview", classes="modal-label")
+        yield TextArea(
+            "",
+            language=detect_sql_language(),
+            read_only=True,
+            show_line_numbers=False,
+            id="history-preview",
+        )
+
+    def compose_buttons(self) -> ComposeResult:
+        yield Button("Cancel", id="btn-history-cancel")
+        yield Button("New Tab", id="btn-history-new-tab")
+        yield Button("Insert", id="btn-history-insert")
+        yield Button("Replace", id="btn-history-load", classes="btn-primary")
+
+    def on_mount(self) -> None:
+        self._render_options("")
+        self.query_one("#history-filter", Input).focus()
+
+    def _selected_entry(self) -> HistoryEntry | None:
+        if not self._filtered:
+            return None
+        option_list = self.query_one("#history-list", OptionList)
+        idx = option_list.highlighted if option_list.highlighted is not None else 0
+        if 0 <= idx < len(self._filtered):
+            return self._filtered[idx]
+        return None
+
+    def _update_preview(self) -> None:
+        entry = self._selected_entry()
+        meta = self.query_one("#history-meta", Static)
+        preview = self.query_one("#history-preview", TextArea)
+        has_entry = entry is not None
+        for btn_id in ("#btn-history-new-tab", "#btn-history-insert", "#btn-history-load"):
+            self.query_one(btn_id, Button).disabled = not has_entry
+        if entry is None:
+            meta.update(Text("No matching history entries."))
+            preview.load_text("")
+            return
+        parts: list[str] = []
+        if entry.executed_at:
+            parts.append(f"Executed: {entry.executed_at}")
+        if entry.database:
+            parts.append(f"DB: {entry.database}")
+        meta.update(Text(" | ".join(parts) if parts else "No metadata recorded"))
+        preview.load_text(entry.sql)
+
+    def _render_options(self, query: str) -> None:
+        needle = query.strip().lower()
+        if needle:
+            self._filtered = [
+                e
+                for e in self._all_entries
+                if needle in e.sql.lower()
+                or needle in e.database.lower()
+                or needle in e.executed_at.lower()
+            ]
+        else:
+            self._filtered = list(self._all_entries)
+        option_list = self.query_one("#history-list", OptionList)
+        option_list.clear_options()
+        for idx, entry in enumerate(self._filtered):
+            option_list.add_option(Option(Text(_format_history_option(entry)), id=str(idx)))
+        if self._filtered:
+            option_list.highlighted = 0
+        self._update_preview()
+
+    def _dismiss_mode(self, mode: Literal["replace", "insert", "new_tab"]) -> None:
+        entry = self._selected_entry()
+        if entry is None:
+            self.dismiss(None)
+            return
+        self.dismiss(HistorySelection(sql=entry.sql, mode=mode))
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id == "history-filter":
+            self._render_options(event.value)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "history-filter":
+            self._dismiss_mode("replace")
+
+    def on_key(self, event: Key) -> None:
+        if self.app.focused is self.query_one("#history-filter", Input) and self._filtered:
+            option_list = self.query_one("#history-list", OptionList)
+            if event.key == "down":
+                event.stop()
+                event.prevent_default()
+                curr = option_list.highlighted if option_list.highlighted is not None else 0
+                option_list.highlighted = (curr + 1) % len(self._filtered)
+                self._update_preview()
+            elif event.key == "up":
+                event.stop()
+                event.prevent_default()
+                curr = option_list.highlighted if option_list.highlighted is not None else 0
+                option_list.highlighted = (curr - 1) % len(self._filtered)
+                self._update_preview()
+
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        if event.option_list.id == "history-list":
+            self._update_preview()
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        if event.option_list.id == "history-list":
+            self._dismiss_mode("replace")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        btn_id = event.button.id
+        if btn_id == "btn-history-cancel":
+            self.dismiss(None)
+        elif btn_id == "btn-history-load":
+            self._dismiss_mode("replace")
+        elif btn_id == "btn-history-insert":
+            self._dismiss_mode("insert")
+        elif btn_id == "btn-history-new-tab":
+            self._dismiss_mode("new_tab")
 
 
 @dataclass(slots=True)

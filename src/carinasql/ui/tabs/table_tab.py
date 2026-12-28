@@ -149,6 +149,7 @@ class TableTabPane(TabPane):
     COMPONENT_CLASSES = {
         "table--cell-modified",
         "table--cell-deleted",
+        "table--cell-null",
     }
 
     BINDINGS = [
@@ -164,6 +165,7 @@ class TableTabPane(TabPane):
         Binding("y", "copy_cell", "Copy", show=False),
         Binding("p", "cycle_page_size", "Page Size", show=False),
         Binding("e", "edit_cell", "Edit"),
+        Binding("n", "set_cell_null", "NULL", show=False),
         Binding("d", "delete_row", "Del"),
         Binding("g", "follow_fk", "FK"),
         Binding("ctrl+s", "save_staged", "Save"),
@@ -347,7 +349,13 @@ class TableTabPane(TabPane):
         return [self._active_subtab_widget()]
 
     def _in_text_input(self) -> bool:
-        return isinstance(self.app.focused, Input)
+        return isinstance(self.app.focused, (Input, TextArea))
+
+    def _on_data_subtab(self) -> bool:
+        return (
+            self.query_one(".table-subtabs", TabbedContent).active
+            == self._subtab_id("tab-data")
+        )
 
     def filter_completion_active(self) -> bool:
         return self._filter_popup.is_active()
@@ -455,9 +463,14 @@ class TableTabPane(TabPane):
             await self._run_guarded(lambda: self.apply_filter(""))
 
     def action_edit_cell(self) -> None:
-        if self._in_text_input():
+        if self._in_text_input() or not self._on_data_subtab():
             return
         self.open_edit_selected_cell()
+
+    def action_set_cell_null(self) -> None:
+        if self._in_text_input() or not self._on_data_subtab():
+            return
+        self.stage_selected_cell_null()
 
     def action_insert_row(self) -> None:
         if self._in_text_input():
@@ -565,7 +578,7 @@ class TableTabPane(TabPane):
         await self._run_guarded(self._cycle_page_size_now)
 
     def action_delete_row(self) -> None:
-        if self._in_text_input():
+        if self._in_text_input() or not self._on_data_subtab():
             return
         self.toggle_delete_selected_row()
 
@@ -840,6 +853,9 @@ class TableTabPane(TabPane):
         if (row_idx, col_name) in self._staged_updates:
             style = self.get_component_rich_style("table--cell-modified", partial=True)
             return Text(f"* {format_cell(self._staged_updates[(row_idx, col_name)])}", style=style)
+        if raw_value is None:
+            style = self.get_component_rich_style("table--cell-null", partial=True)
+            return Text("NULL", style=style)
         return Text(format_cell(raw_value))
 
     def _refresh_grid_cell(self, row_idx: int, col_idx: int) -> None:
@@ -952,6 +968,39 @@ class TableTabPane(TabPane):
             ),
             _on_edit_done,
         )
+
+    def stage_selected_cell_null(self) -> None:
+        if not self._ensure_editable() or not self.raw_rows:
+            return
+        grid = self.query_one(".data-grid", DataTable)
+        row_idx = grid.cursor_row
+        col_idx = grid.cursor_column
+        if row_idx < 0 or row_idx >= len(self.raw_rows) or col_idx < 0 or col_idx >= len(self.columns):
+            return
+        if row_idx in self._staged_deletes:
+            self.notify(
+                "Row is marked for deletion; press d to unmark or u to revert.",
+                severity="warning",
+            )
+            return
+        if not self._extract_pk_values(row_idx):
+            self.notify("Could not resolve primary key for selected row.", severity="warning")
+            return
+        col_name = self.columns[col_idx]
+        col_info = next((c for c in self.columns_meta if c.name == col_name), None)
+        if col_info is not None and (col_info.is_primary_key or not col_info.nullable):
+            reason = "is a primary key" if col_info.is_primary_key else "is NOT NULL"
+            self.notify(f"Column '{col_name}' {reason}.", severity="warning")
+            return
+        if self._effective_cell_value(row_idx, col_name) is None:
+            self.notify(f"'{col_name}' is already NULL.")
+            return
+        if self.raw_rows[row_idx][col_idx] is None:
+            self._staged_updates.pop((row_idx, col_name), None)
+        else:
+            self._staged_updates[(row_idx, col_name)] = None
+        self._refresh_grid_cell(row_idx, col_idx)
+        self._update_staged_bar()
 
     def toggle_delete_selected_row(self) -> None:
         if not self._ensure_editable() or not self.raw_rows:
@@ -1077,6 +1126,8 @@ class TableTabPane(TabPane):
                 schema=self.schema,
                 table=self.table_name,
                 columns=self.columns_meta,
+                foreign_keys=self.foreign_keys_meta,
+                driver=self.driver,
             ),
             _on_submit,
         )
@@ -1117,6 +1168,8 @@ class TableTabPane(TabPane):
                 columns=self.columns_meta,
                 initial_values=initial_values,
                 title=f"Duplicate Row: {self.table_name}",
+                foreign_keys=self.foreign_keys_meta,
+                driver=self.driver,
             ),
             _on_submit,
         )
@@ -1135,6 +1188,8 @@ class TableTabPane(TabPane):
                 continue
             val = self._effective_cell_value(row_idx, col.name)
             if val is None:
+                if col.nullable:
+                    initial_values[col.name] = None
                 continue
             if isinstance(val, (bytes, bytearray, memoryview)):
                 skipped_binary = True
@@ -1176,8 +1231,26 @@ class TableTabPane(TabPane):
 
     def open_view_selected_cell(self) -> None:
         cell = self._selected_cell()
-        if cell is not None:
-            self.app.push_screen(CellDetailModal(cell[0], cell[1]))
+        if cell is None:
+            return
+        grid = self.query_one(".data-grid", DataTable)
+        row_idx = grid.cursor_row
+        can_edit = (
+            not self.driver.profile.read_only
+            and self.object_type != "view"
+            and bool(self._pk_columns())
+            and row_idx not in self._staged_deletes
+            and not isinstance(cell[1], (bytes, bytearray, memoryview))
+        )
+
+        def _on_close(result: str | None) -> None:
+            if result == "edit":
+                self.open_edit_selected_cell()
+
+        self.app.push_screen(
+            CellDetailModal(cell[0], cell[1], editable=can_edit),
+            _on_close,
+        )
 
     def copy_selected_cell(self) -> None:
         cell = self._selected_cell()
@@ -1204,14 +1277,7 @@ class TableTabPane(TabPane):
         )
 
     def open_import_csv(self) -> None:
-        if self.driver.profile.read_only:
-            self.notify("Connection is read-only.", severity="warning")
-            return
-        if self.object_type == "view":
-            self.notify("Views are read-only.", severity="warning")
-            return
-        if not self.columns_meta:
-            self.notify("Column metadata not loaded yet.", severity="warning")
+        if not self._ensure_writable_table():
             return
         if self.has_staged_changes():
             async def _open() -> None:

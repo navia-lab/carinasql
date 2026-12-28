@@ -43,6 +43,7 @@ from carinasql.state import (
     DEFAULT_QUERY_EDITOR_PERCENT,
     MAX_QUERY_EDITOR_PERCENT,
     MIN_QUERY_EDITOR_PERCENT,
+    HistoryEntry,
     HistoryStore,
 )
 from carinasql.ui.helpers import (
@@ -58,6 +59,7 @@ from carinasql.ui.modals import (
     CellDetailModal,
     ExportConfig,
     FilePathModal,
+    HistorySelection,
     QueryHistoryModal,
     RunScriptConfig,
     RunScriptModal,
@@ -198,6 +200,10 @@ class SqlTextArea(TextArea):
 class QueryTabPane(TabPane):
     """Workspace tab with its own SQL editor, history, autocomplete, and result grid."""
 
+    COMPONENT_CLASSES = {
+        "query--cell-null",
+    }
+
     BINDINGS = [
         Binding("f5", "run_query", "Run", priority=True),
         Binding("ctrl+r", "run_query", "Run", show=False, priority=True),
@@ -241,6 +247,7 @@ class QueryTabPane(TabPane):
         on_state_changed: Callable[[], None] | None = None,
         on_schema_changed: Callable[[], None] | None = None,
         on_switch_database: Callable[[QueryTabPane], None] | None = None,
+        on_open_new_query_tab: Callable[[str, str, str], None] | None = None,
         editor_percent: int = DEFAULT_QUERY_EDITOR_PERCENT,
         on_editor_resized: Callable[[int], None] | None = None,
     ) -> None:
@@ -261,6 +268,7 @@ class QueryTabPane(TabPane):
         self._on_state_changed = on_state_changed
         self._on_schema_changed = on_schema_changed
         self._on_switch_database = on_switch_database
+        self._on_open_new_query_tab = on_open_new_query_tab
         self._editor_percent = max(
             MIN_QUERY_EDITOR_PERCENT,
             min(MAX_QUERY_EDITOR_PERCENT, editor_percent),
@@ -872,8 +880,15 @@ class QueryTabPane(TabPane):
         grid.clear(columns=True)
         for col_idx, col in enumerate(rs.columns):
             grid.add_column(Text(col), key=str(col_idx))
+        null_style = self.get_component_rich_style("query--cell-null", partial=True)
         for row_idx, row in enumerate(rs.rows):
-            grid.add_row(*(Text(format_cell(v)) for v in row), key=str(row_idx))
+            grid.add_row(
+                *(
+                    Text("NULL", style=null_style) if v is None else Text(format_cell(v))
+                    for v in row
+                ),
+                key=str(row_idx),
+            )
         for btn in self.query(".btn-result-set"):
             if btn.name == str(index):
                 btn.add_class("btn-result-active")
@@ -913,7 +928,11 @@ class QueryTabPane(TabPane):
 
         if record_history:
             if self._history_store is not None:
-                self._history = self._history_store.record(self.connection_id, sql)
+                self._history = self._history_store.record(
+                    self.connection_id,
+                    sql,
+                    database=self.database or self.driver.current_database(),
+                )
             elif not self._history or self._history[-1] != sql:
                 self._history.append(sql)
             self._history_index = len(self._history)
@@ -1018,22 +1037,35 @@ class QueryTabPane(TabPane):
 
     def action_open_history(self) -> None:
         if self._history_store is not None:
-            self._history = self._history_store.list_for(self.connection_id)
+            entries = self._history_store.list_entries_for(self.connection_id)
+            self._history = [e.sql for e in entries]
             self._history_index = len(self._history)
-        if not self._history:
+        else:
+            entries = [HistoryEntry(sql=s) for s in self._history]
+        if not entries:
             self.notify("No query history for this connection yet.", severity="warning")
             return
         self.hide_completion()
 
-        def _on_picked(sql: str | None) -> None:
-            if sql is None:
+        def _on_picked(selection: HistorySelection | None) -> None:
+            if selection is None:
+                return
+            if selection.mode == "new_tab":
+                if self._on_open_new_query_tab is not None:
+                    self._on_open_new_query_tab(
+                        self.connection_id, selection.sql, self.database
+                    )
                 return
             editor = self.query_one(".query-editor", TextArea)
-            editor.load_text(sql)
+            if selection.mode == "insert":
+                start, end = sorted((editor.selection.start, editor.selection.end))
+                editor.replace(selection.sql, start, end)
+            else:
+                editor.load_text(selection.sql)
             editor.focus()
             self._notify_state_changed()
 
-        self.app.push_screen(QueryHistoryModal(self._history), _on_picked)
+        self.app.push_screen(QueryHistoryModal(entries), _on_picked)
 
     def _selected_cell(self) -> tuple[str, Any] | None:
         return selected_grid_cell(

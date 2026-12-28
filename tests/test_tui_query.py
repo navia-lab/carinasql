@@ -648,3 +648,20 @@ async def test_query_duplicate_columns_markup_safety_file_guards_and_dml_returni
             )
             is False
         )
+
+
+async def test_query_tab_null_cell_styling(tmp_path: Path) -> None:
+    app, _ = make_demo_app(tmp_path)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause(0.25)
+        q_pane = app.query_one("#workspace-tabs", TabbedContent).query_one(QueryTabPane)
+        q_pane.query_one(".query-editor", TextArea).load_text("SELECT NULL AS a, 'NULL' AS b")
+        await pilot.press("f5")
+        await pilot.pause(0.25)
+        grid = q_pane.query_one(".query-grid", DataTable)
+        sql_null = grid.get_cell_at((0, 0))
+        str_null = grid.get_cell_at((0, 1))
+        assert str(sql_null) == "NULL"
+        assert str(str_null) == "NULL"
+        assert "italic" in str(sql_null.style)
+        assert "italic" not in str(str_null.style)

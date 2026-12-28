@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
@@ -161,6 +162,15 @@ class WorkspaceStore:
         write_json_atomic(self.path, payload)
 
 
+@dataclass(slots=True)
+class HistoryEntry:
+    """Single persisted SQL query history entry with optional metadata."""
+
+    sql: str
+    executed_at: str = ""
+    database: str = ""
+
+
 class HistoryStore:
     """JSON-backed per-connection SQL query history (oldest to newest)."""
 
@@ -168,7 +178,7 @@ class HistoryStore:
         self.path = Path(path)
         self.max_per_connection = max(1, max_per_connection)
 
-    def _load_all(self) -> dict[str, list[str]]:
+    def _load_all(self) -> dict[str, list[HistoryEntry]]:
         if not self.path.exists():
             return {}
         try:
@@ -177,24 +187,62 @@ class HistoryStore:
             return {}
         if not isinstance(raw, dict):
             return {}
-        result: dict[str, list[str]] = {}
+        result: dict[str, list[HistoryEntry]] = {}
         for key, items in raw.items():
-            if isinstance(key, str) and isinstance(items, list):
-                result[key] = [str(x) for x in items if isinstance(x, str) and x.strip()]
+            if not (isinstance(key, str) and isinstance(items, list)):
+                continue
+            entries: list[HistoryEntry] = []
+            for item in items:
+                if isinstance(item, str):
+                    if item.strip():
+                        entries.append(HistoryEntry(sql=item))
+                elif isinstance(item, dict):
+                    sql = str(item.get("sql") or "")
+                    if sql.strip():
+                        entries.append(
+                            HistoryEntry(
+                                sql=sql,
+                                executed_at=str(item.get("executed_at") or ""),
+                                database=str(item.get("database") or ""),
+                            )
+                        )
+            result[key] = entries
         return result
 
-    def list_for(self, connection_id: str) -> list[str]:
+    def list_entries_for(self, connection_id: str) -> list[HistoryEntry]:
         return list(self._load_all().get(connection_id, []))
 
-    def record(self, connection_id: str, sql: str) -> list[str]:
+    def list_for(self, connection_id: str) -> list[str]:
+        return [entry.sql for entry in self.list_entries_for(connection_id)]
+
+    def record(
+        self,
+        connection_id: str,
+        sql: str,
+        *,
+        database: str = "",
+        executed_at: str | None = None,
+    ) -> list[str]:
         cleaned = sql.strip()
         if not cleaned or len(cleaned) > MAX_HISTORY_ENTRY_CHARS:
             return self.list_for(connection_id)
         data = self._load_all()
-        entries = [item for item in data.get(connection_id, []) if item != cleaned]
-        entries.append(cleaned)
+        entries = [item for item in data.get(connection_id, []) if item.sql != cleaned]
+        timestamp = (
+            executed_at
+            if executed_at is not None
+            else datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        )
+        entries.append(HistoryEntry(sql=cleaned, executed_at=timestamp, database=database))
         if len(entries) > self.max_per_connection:
             entries = entries[-self.max_per_connection :]
         data[connection_id] = entries
-        write_json_atomic(self.path, data)
-        return list(entries)
+        payload = {
+            key: [
+                {"sql": e.sql, "executed_at": e.executed_at, "database": e.database}
+                for e in items
+            ]
+            for key, items in data.items()
+        }
+        write_json_atomic(self.path, payload)
+        return [e.sql for e in entries]

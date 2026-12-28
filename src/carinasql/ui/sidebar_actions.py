@@ -441,6 +441,16 @@ async def _open_create_table(app: CarinaApp, target: SidebarTarget) -> None:
     def _on_design(result: TableDesignResult | None) -> None:
         if result is None:
             return
+        if result.open_in_sql:
+            app.run_worker(
+                app.open_query_tab(
+                    target.connection_id,
+                    initial_sql=result.preview_sql,
+                    database=target.database,
+                ),
+                exclusive=False,
+            )
+            return
 
         def _on_confirm(confirmed: bool | None) -> None:
             if confirmed:
@@ -505,6 +515,16 @@ async def _open_alter_table(app: CarinaApp, target: SidebarTarget) -> None:
 
     def _on_design(result: TableDesignResult | None) -> None:
         if result is None:
+            return
+        if result.open_in_sql:
+            app.run_worker(
+                app.open_query_tab(
+                    target.connection_id,
+                    initial_sql=result.preview_sql,
+                    database=target.database,
+                ),
+                exclusive=False,
+            )
             return
 
         def _on_confirm(confirmed: bool | None) -> None:

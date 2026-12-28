@@ -9,7 +9,10 @@ from collections.abc import Callable
 
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.widgets import Button, DataTable, Label, Static
+from textual.containers import Horizontal
+from textual.events import Key
+from textual.timer import Timer
+from textual.widgets import Button, Checkbox, DataTable, Input, Label, Static
 
 from carinasql.config import ConnectionProfile
 from carinasql.db import DatabaseError, SessionInfo
@@ -19,9 +22,12 @@ from carinasql.ui.modals.base import BaseModal
 from carinasql.ui.modals.common import ConfirmSqlModal
 from carinasql.ui.modals.data import CellDetailModal
 
+_AUTO_REFRESH_STEPS = (0, 2, 5)
+_IDLE_STATES = frozenset({"", "idle", "sleep"})
+
 
 class SessionsModal(BaseModal[None]):
-    """Active sessions / processlist viewer with cancel and terminate actions."""
+    """Active sessions / processlist viewer with filtering, auto-refresh, and cancel/kill."""
 
     dialog_classes = "modal-dialog modal-xl modal-sessions"
     BINDINGS = [
@@ -29,6 +35,8 @@ class SessionsModal(BaseModal[None]):
         ("c", "cancel_selected", "Cancel"),
         ("k", "kill_selected", "Kill"),
         ("v", "view_query", "View"),
+        ("slash", "focus_filter", "Filter"),
+        ("a", "cycle_auto_refresh", "Auto"),
     ]
 
     def __init__(
@@ -42,10 +50,21 @@ class SessionsModal(BaseModal[None]):
         self._profile = profile
         self._load_sessions = load_sessions
         self._cancel_session = cancel_session
+        self._all_sessions: list[SessionInfo] = []
         self._sessions: list[SessionInfo] = []
+        self._auto_refresh_sec: int = 0
+        self._refresh_timer: Timer | None = None
+        self._loading: bool = False
 
     def compose_body(self) -> ComposeResult:
         yield Static("Loading sessions...", id="sessions-meta", classes="modal-meta")
+        with Horizontal(classes="sessions-filter-row"):
+            yield Input(
+                placeholder="Filter user / DB / state / query...",
+                id="sessions-filter",
+            )
+            yield Checkbox("Hide idle", value=False, id="sessions-hide-idle")
+            yield Button("Auto: Off", id="btn-sessions-auto")
         yield DataTable(id="sessions-table", cursor_type="row", zebra_stripes=True)
         yield Label("Selected Query", classes="modal-label")
         yield Static("", id="session-query-preview", classes="modal-preview")
@@ -64,13 +83,16 @@ class SessionsModal(BaseModal[None]):
         table.focus()
         self.run_worker(self._load(), group="sessions-load", exclusive=True)
 
+    def on_unmount(self) -> None:
+        if self._refresh_timer is not None:
+            self._refresh_timer.stop()
+            self._refresh_timer = None
+
+    def _in_filter_input(self) -> bool:
+        return isinstance(self.app.focused, Input)
+
     def _set_status(self, message: str, kind: str = "") -> None:
-        status = self.query_one("#sessions-status", Static)
-        status.update(Text(message))
-        status.remove_class("error")
-        status.remove_class("ok")
-        if kind:
-            status.add_class(kind)
+        self.set_status("#sessions-status", message, kind)
 
     def _selected_session(self) -> SessionInfo | None:
         if not self._sessions:
@@ -95,25 +117,28 @@ class SessionsModal(BaseModal[None]):
         body = session.query.strip() or "(no query)"
         preview.update(Text(f"{header}\n{body}"))
 
-    async def _load(self) -> None:
-        prev = self._selected_session()
-        prev_pid = prev.pid if prev is not None else None
-        try:
-            sessions = await asyncio.to_thread(self._load_sessions)
-        except DatabaseError as exc:
-            if not self.is_mounted:
-                return
-            self._set_status(f"Failed to load sessions: {exc}", "error")
-            self.query_one("#sessions-meta", Static).update(Text("Error loading sessions."))
-            return
-        if not self.is_mounted:
-            return
+    def _apply_filters(self, *, preferred_pid: int | None = None) -> None:
+        if preferred_pid is None:
+            prev = self._selected_session()
+            preferred_pid = prev.pid if prev is not None else None
+        needle = self.query_one("#sessions-filter", Input).value.strip().lower()
+        hide_idle = self.query_one("#sessions-hide-idle", Checkbox).value
 
-        self._sessions = sessions
+        filtered: list[SessionInfo] = []
+        for s in self._all_sessions:
+            if hide_idle and s.state.strip().lower() in _IDLE_STATES:
+                continue
+            if needle:
+                hay = f"{s.pid} {s.user} {s.database} {s.state} {s.query} {s.client_addr}".lower()
+                if needle not in hay:
+                    continue
+            filtered.append(s)
+
+        self._sessions = filtered
         table = self.query_one("#sessions-table", DataTable)
         table.clear(columns=False)
         selected_idx = 0
-        for idx, session in enumerate(sessions):
+        for idx, session in enumerate(filtered):
             pid_label = f"{session.pid}*" if session.is_current else str(session.pid)
             table.add_row(
                 Text(pid_label),
@@ -124,24 +149,75 @@ class SessionsModal(BaseModal[None]):
                 Text(format_cell(session.query, max_len=40)),
                 key=str(session.pid),
             )
-            if prev_pid is not None and session.pid == prev_pid:
+            if preferred_pid is not None and session.pid == preferred_pid:
                 selected_idx = idx
-        if sessions:
+        if filtered:
             table.move_cursor(row=selected_idx, animate=False)
 
+        total_count = len(self._all_sessions)
         active_count = sum(
-            1 for s in sessions if s.state.lower() not in ("", "idle", "sleep")
+            1 for s in self._all_sessions if s.state.strip().lower() not in _IDLE_STATES
         )
-        hints = "r: refresh  v: view SQL"
+        count_label = (
+            f"{len(filtered)}/{total_count}" if (needle or hide_idle) else f"{total_count}"
+        )
+        hints = "/: filter  r: ref  a: auto  v: SQL"
+        auto_tag = f" | auto {self._auto_refresh_sec}s" if self._auto_refresh_sec > 0 else ""
         if self._profile.read_only:
-            meta = f"{len(sessions)} sessions ({active_count} active) | READ-ONLY | {hints}"
+            meta = f"{count_label} sessions ({active_count} active){auto_tag} | READ-ONLY | {hints}"
         else:
             meta = (
-                f"{len(sessions)} sessions ({active_count} active) | "
+                f"{count_label} sessions ({active_count} active){auto_tag} | "
                 f"{hints}  c: cancel  k: kill"
             )
         self.query_one("#sessions-meta", Static).update(Text(meta))
         self._update_preview()
+
+    async def _load(self) -> None:
+        prev = self._selected_session()
+        prev_pid = prev.pid if prev is not None else None
+        self._loading = True
+        try:
+            sessions = await asyncio.to_thread(self._load_sessions)
+        except DatabaseError as exc:
+            if not self.is_mounted:
+                return
+            self._set_status(f"Failed to load sessions: {exc}", "error")
+            self.query_one("#sessions-meta", Static).update(Text("Error loading sessions."))
+            return
+        finally:
+            self._loading = False
+        if not self.is_mounted:
+            return
+
+        self._all_sessions = sessions
+        self._apply_filters(preferred_pid=prev_pid)
+        if self.query_one("#sessions-status", Static).has_class("error"):
+            self._set_status("")
+
+    def _on_auto_refresh_tick(self) -> None:
+        if not self.is_mounted or self._loading or self.app.screen is not self:
+            return
+        self.run_worker(self._load(), group="sessions-load", exclusive=True)
+
+    def _cycle_auto_refresh(self) -> None:
+        try:
+            idx = _AUTO_REFRESH_STEPS.index(self._auto_refresh_sec)
+        except ValueError:
+            idx = -1
+        self._auto_refresh_sec = _AUTO_REFRESH_STEPS[(idx + 1) % len(_AUTO_REFRESH_STEPS)]
+        if self._refresh_timer is not None:
+            self._refresh_timer.stop()
+            self._refresh_timer = None
+        btn = self.query_one("#btn-sessions-auto", Button)
+        if self._auto_refresh_sec > 0:
+            btn.label = f"Auto: {self._auto_refresh_sec}s"
+            self._refresh_timer = self.set_interval(
+                self._auto_refresh_sec, self._on_auto_refresh_tick
+            )
+        else:
+            btn.label = "Auto: Off"
+        self._apply_filters()
 
     def _prompt_cancel(self, *, terminate: bool) -> None:
         if self._profile.read_only:
@@ -198,19 +274,53 @@ class SessionsModal(BaseModal[None]):
         await self._load()
 
     def action_refresh_sessions(self) -> None:
+        if self._in_filter_input():
+            return
         self._set_status("")
         self.run_worker(self._load(), group="sessions-load", exclusive=True)
 
     def action_cancel_selected(self) -> None:
+        if self._in_filter_input():
+            return
         self._prompt_cancel(terminate=False)
 
     def action_kill_selected(self) -> None:
+        if self._in_filter_input():
+            return
         self._prompt_cancel(terminate=True)
 
     def action_view_query(self) -> None:
+        if self._in_filter_input():
+            return
         session = self._selected_session()
         if session is not None:
             self.app.push_screen(CellDetailModal(f"Session {session.pid}", session.query))
+
+    def action_focus_filter(self) -> None:
+        if self._in_filter_input():
+            return
+        self.query_one("#sessions-filter", Input).focus()
+
+    def action_cycle_auto_refresh(self) -> None:
+        if self._in_filter_input():
+            return
+        self._cycle_auto_refresh()
+
+    def on_key(self, event: Key) -> None:
+        focused = self.app.focused
+        if isinstance(focused, Input) and focused.id == "sessions-filter":
+            if event.key == "escape":
+                event.stop()
+                event.prevent_default()
+                self.query_one("#sessions-table", DataTable).focus()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id == "sessions-filter":
+            self._apply_filters()
+
+    def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        if event.checkbox.id == "sessions-hide-idle":
+            self._apply_filters()
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
         if event.data_table.id == "sessions-table":
@@ -218,10 +328,13 @@ class SessionsModal(BaseModal[None]):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "btn-sessions-refresh":
-            self.action_refresh_sessions()
+            self._set_status("")
+            self.run_worker(self._load(), group="sessions-load", exclusive=True)
+        elif event.button.id == "btn-sessions-auto":
+            self._cycle_auto_refresh()
         elif event.button.id == "btn-sessions-cancel":
-            self.action_cancel_selected()
+            self._prompt_cancel(terminate=False)
         elif event.button.id == "btn-sessions-kill":
-            self.action_kill_selected()
+            self._prompt_cancel(terminate=True)
         elif event.button.id == "btn-sessions-close":
             self.dismiss(None)

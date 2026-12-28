@@ -100,3 +100,102 @@ def test_table_design_state_alter_add_rename_drop_and_sqlite_not_null() -> None:
     assert res2 is not None
     assert res2.dropped_columns == {"body"}
     assert res2.renamed_columns == {}
+
+
+def test_table_design_state_update_move_and_flags() -> None:
+    sq = TableDesignState(mode="create", dialect="sqlite", schema="main")
+    sq.add_column("id", "INTEGER", auto_increment=True)
+    assert sq.create_cols[0].is_primary_key is True
+    assert sq.create_cols[0].nullable is False
+
+    sq.add_column("owner_id", "INTEGER", nullable=False)
+    sq.add_column("email", "TEXT", nullable=False, unique=True)
+    sq.add_index("idx_owner", "owner_id")
+    sq.add_fk("owner_id", "users", "id")
+
+    # Updating column name syncs index and FK references in Create mode
+    sq.update_column(
+        "NEW",
+        "owner_id",
+        1,
+        name="user_id",
+        dtype="INTEGER",
+        nullable=False,
+        default="",
+        is_primary_key=False,
+        auto_increment=False,
+        unique=False,
+    )
+    assert sq.create_idxs[0].columns == ["user_id"]
+    assert sq.create_fks[0].column == "user_id"
+
+    # Reorder columns in Create mode
+    assert sq.move_column(2, -1) == 1
+    assert [c.name for c in sq.create_cols] == ["id", "email", "user_id"]
+    assert sq.move_column(0, -1) == 0
+
+    res, preview = sq.build_result("items")
+    assert res is not None
+    assert "AUTOINCREMENT" in preview
+    assert "UNIQUE" in preview
+
+    # Alter mode: SQLite rejects UNIQUE and AI; pending ADD can be edited in-place until depended on
+    alt = TableDesignState(
+        mode="alter",
+        dialect="sqlite",
+        schema="main",
+        table="items",
+        orig_cols=[ColumnInfo("id", "INTEGER", False, None, True)],
+    )
+    with pytest.raises(ValueError, match="UNIQUE"):
+        alt.add_column("code", "TEXT", unique=True)
+    with pytest.raises(ValueError, match="AUTOINCREMENT"):
+        alt.add_column("seq", "INTEGER", auto_increment=True)
+
+    alt.add_column("tag", "TEXT", nullable=True)
+    alt.update_column(
+        "ADD",
+        "tag",
+        0,
+        name="label",
+        dtype="TEXT",
+        nullable=False,
+        default="''",
+    )
+    alt_res, alt_preview = alt.build_result()
+    assert alt_res is not None
+    assert 'ADD COLUMN "label" TEXT NOT NULL DEFAULT \'\'' in alt_preview
+
+    with pytest.raises(ValueError, match="Only newly added"):
+        alt.update_column("", "id", None, name="item_id", dtype="INTEGER")
+
+    alt.add_index("idx_label", "label")
+    with pytest.raises(ValueError, match="later queued ops"):
+        alt.update_column("ADD", "label", 0, name="lbl", dtype="TEXT")
+
+    # Case-insensitive dependent-op guard blocks editing/deleting pending 'Tag' when index uses 'tag'
+    ci = TableDesignState(
+        mode="alter",
+        dialect="sqlite",
+        schema="main",
+        table="items",
+        orig_cols=[ColumnInfo("id", "INTEGER", False, None, True)],
+    )
+    ci.add_column("Tag", "TEXT", nullable=True)
+    ci.add_index("idx_tag", "tag")
+    with pytest.raises(ValueError, match="later queued ops"):
+        ci.update_column("ADD", "Tag", 0, name="tag_v2", dtype="TEXT")
+    with pytest.raises(ValueError, match="later queued ops"):
+        ci.delete_column("ADD", "Tag", 0)
+
+    # Stale op_idx pointing at a non-add_col op is rejected
+    stale = TableDesignState(
+        mode="alter",
+        dialect="sqlite",
+        schema="main",
+        table="items",
+        orig_cols=[ColumnInfo("id", "INTEGER", False, None, True)],
+    )
+    stale.add_index("idx_id", "id")
+    with pytest.raises(ValueError, match="no longer a pending ADD"):
+        stale.update_column("ADD", "ghost", 0, name="ghost2", dtype="TEXT")

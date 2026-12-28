@@ -459,6 +459,12 @@ TableTabPane > .table--cell-deleted {
     text-style: strike;
 }
 
+TableTabPane > .table--cell-null,
+QueryTabPane > .query--cell-null {
+    color: $text-muted;
+    text-style: italic;
+}
+
 .staged-bar {
     height: 3;
     padding: 0 1;
@@ -931,10 +937,97 @@ ModalScreen {
     border: round $border;
 }
 
+#edit-cell-textarea {
+    height: 7;
+    background: $bg;
+    border: round $border;
+}
+
+#edit-cell-preview {
+    height: 5;
+    max-height: 6;
+}
+
+#edit-cell-status {
+    min-height: 1;
+}
+
+.edit-cell-tools {
+    height: auto;
+    align: left middle;
+    margin-top: 1;
+}
+
+.edit-cell-tools Checkbox {
+    margin: 0 2 0 0;
+}
+
+.edit-cell-tools Button,
+.edit-cell-tools Button.-style-default,
+.edit-cell-tools Button.-style-flat {
+    height: 1;
+    min-width: 0;
+    padding: 0 1;
+    margin-right: 1;
+}
+
 #insert-fields {
-    max-height: 16;
+    max-height: 18;
     overflow-y: auto;
     scrollbar-size: 1 1;
+}
+
+.ins-field-header {
+    height: 1;
+    width: 1fr;
+    align: left middle;
+    margin-top: 1;
+}
+
+.ins-field-label {
+    width: 1fr;
+    height: 1;
+    overflow-x: hidden;
+    text-overflow: ellipsis;
+}
+
+.ins-null-cb {
+    margin: 0 1 0 1;
+}
+
+.ins-inline-btn,
+.ins-inline-btn.-style-default,
+.ins-inline-btn.-style-flat {
+    height: 1;
+    min-width: 0;
+    padding: 0 1;
+    margin-left: 1;
+}
+
+.ins-field-wrap {
+    height: auto;
+    width: 1fr;
+}
+
+.ins-multiline-input {
+    height: 4;
+    border: round $border;
+    background: $bg;
+}
+
+.modal-history #history-list {
+    height: 8;
+}
+
+#history-meta {
+    margin-top: 1;
+    margin-bottom: 0;
+}
+
+#history-preview {
+    height: 8;
+    background: $bg;
+    border: round $border;
 }
 
 #object-ddl-text {
@@ -943,8 +1036,32 @@ ModalScreen {
     border: round $border;
 }
 
+.sessions-filter-row {
+    height: 3;
+    width: 1fr;
+    align: left middle;
+    margin-bottom: 0;
+}
+
+#sessions-filter {
+    width: 1fr;
+    margin-right: 1;
+}
+
+.sessions-filter-row Checkbox {
+    margin: 1 1 0 0;
+}
+
+#btn-sessions-auto,
+#btn-sessions-auto.-style-default,
+#btn-sessions-auto.-style-flat {
+    min-width: 0;
+    padding: 0 1;
+    margin-top: 1;
+}
+
 #sessions-table {
-    height: 12;
+    height: 10;
     background: $bg;
     border: round $border;
 }
@@ -999,13 +1116,20 @@ ModalScreen {
     margin-right: 1;
 }
 
+.csv-opt-label {
+    width: auto;
+    height: 1;
+    color: $text-muted;
+    margin: 1 1 0 0;
+}
+
 #csv-batch-size {
-    width: 12;
+    width: 10;
     margin-right: 2;
 }
 
 .csv-options-row Checkbox {
-    margin: 0 2 0 0;
+    margin: 1 2 0 0;
 }
 
 #csv-mapping-list {
@@ -1038,16 +1162,14 @@ ModalScreen {
     height: 1;
 }
 
-#csv-mapping-list Select > SelectCurrent,
-.td-compact-select > SelectCurrent {
+#csv-mapping-list Select > SelectCurrent {
     height: 1;
     border: none;
     padding: 0 1;
     background: $surface-elevated;
 }
 
-#csv-mapping-list Select:focus > SelectCurrent,
-.td-compact-select:focus > SelectCurrent {
+#csv-mapping-list Select:focus > SelectCurrent {
     border: none;
     background: $accent-soft;
 }
@@ -1086,7 +1208,7 @@ ModalScreen {
 }
 
 .td-table-row {
-    height: 1;
+    height: 3;
     align: left middle;
     margin-bottom: 0;
 }
@@ -1095,43 +1217,60 @@ ModalScreen {
     width: auto;
     height: 1;
     color: $text-muted;
-    margin-right: 1;
+    margin: 1 1 0 0;
 }
 
 .td-scope-meta {
     width: auto;
     height: 1;
     color: $text-muted;
-    margin-left: 2;
+    margin: 1 0 0 2;
 }
 
 .td-tabs {
-    height: 13;
+    height: auto;
     width: 1fr;
 }
 
 .td-tabs TabPane {
     padding: 0;
+    height: auto;
 }
 
-#td-cols-table,
+#td-cols-table {
+    height: 8;
+    border: round $border;
+    background: $bg;
+}
+
 #td-idx-table {
-    height: 6;
+    height: 7;
     border: round $border;
     background: $bg;
 }
 
 #td-fk-table {
-    height: 5;
+    height: 6;
     border: round $border;
     background: $bg;
 }
 
 .td-form-row {
+    height: 3;
+    width: 1fr;
+    align: left middle;
+    margin-top: 0;
+}
+
+.td-flags-row {
     height: 1;
     width: 1fr;
     align: left middle;
     margin-top: 0;
+}
+
+.td-flags-row Checkbox {
+    margin: 0 2 0 0;
 }
 
 .td-action-row {
@@ -1151,8 +1290,8 @@ ModalScreen {
 }
 
 .td-compact-input {
-    height: 1;
-    border: none;
+    height: 3;
+    border: round $border;
     background: $bg;
     color: $text;
     padding: 0 1;
@@ -1160,8 +1299,9 @@ ModalScreen {
 }
 
 .td-compact-input:focus {
-    border: none;
-    background: $accent-soft;
+    border: round $border-focus;
+    background: $bg;
+    background-tint: transparent;
 }
 
 #td-table-name {
@@ -1173,7 +1313,7 @@ ModalScreen {
 }
 
 .td-w-type {
-    width: 20;
+    width: 28;
 }
 
 .td-w-default,
@@ -1183,13 +1323,26 @@ ModalScreen {
 }
 
 .td-form-row Checkbox {
-    margin: 0 1 0 0;
+    margin: 0 2 0 0;
 }
 
 .td-compact-select {
     width: 1fr;
-    height: 1;
+    height: 3;
     margin-right: 1;
+}
+
+.td-compact-select > SelectCurrent {
+    height: 3;
+    border: round $border;
+    padding: 0 1;
+    background: $bg;
+}
+
+.td-compact-select:focus > SelectCurrent {
+    border: round $border-focus;
+    background: $bg;
+    background-tint: transparent;
 }
 
 #td-fk-unsupported {
@@ -1198,8 +1351,9 @@ ModalScreen {
 }
 
 #td-sql-preview {
-    height: 5;
-    max-height: 5;
+    height: 6;
+    border: round $border;
+    background: $bg;
 }
 
 .modal-table-designer .modal-buttons Button,

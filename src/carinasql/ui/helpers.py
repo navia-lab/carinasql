@@ -79,11 +79,18 @@ def format_env_tags(profile: ConnectionProfile) -> list[tuple[str, str]]:
 
 def detect_sql_language() -> str | None:
     """Return 'sql' when tree-sitter SQL grammar is installed, else None."""
+    return detect_textarea_language("sql")
+
+
+def detect_textarea_language(language: str | None) -> str | None:
+    """Return language when tree-sitter and its grammar package are installed, else None."""
+    if not language:
+        return None
     if (
         importlib.util.find_spec("tree_sitter") is not None
-        and importlib.util.find_spec("tree_sitter_sql") is not None
+        and importlib.util.find_spec(f"tree_sitter_{language}") is not None
     ):
-        return "sql"
+        return language
     return None
 
 
@@ -281,6 +288,8 @@ def raw_cell_text(value: Any) -> str:
         return "NULL"
     if isinstance(value, (bytes, bytearray, memoryview)):
         return bytes(value).hex()
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False)
     return str(value)
 
 
@@ -290,6 +299,8 @@ def format_full_cell(value: Any) -> tuple[str, str | None]:
         return "NULL", None
     if isinstance(value, (bytes, bytearray, memoryview)):
         return f"<BLOB {len(value)} bytes>\n{bytes(value).hex()}", None
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, indent=2, ensure_ascii=False), "json"
     if isinstance(value, str):
         stripped = value.strip()
         if stripped.startswith(("{", "[")):

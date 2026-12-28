@@ -215,18 +215,58 @@ async def test_workspace_restore_and_persisted_query_history(tmp_path: Path) -> 
         assert restored_query.current_sql() == "SELECT COUNT(*) FROM customers"
         assert workspace.active == restored_query.pane_id
 
-        # Alt+H opens QueryHistoryModal with persisted entry
+        # Alt+H opens QueryHistoryModal with persisted entry, metadata, preview, and modes
         await pilot.press("alt+h")
         await pilot.pause(0.2)
         assert isinstance(app2.screen, QueryHistoryModal)
+        assert "SELECT COUNT(*) FROM customers" in app2.screen.query_one("#history-preview", TextArea).text
+        assert "Executed:" in str(app2.screen.query_one("#history-meta").render())
+
+        # Down arrow updates preview across entries; filtering by database matches
+        app2.history_store.record("demo1", "SELECT 42", database="analytics_db")
         await pilot.press("escape")
         await pilot.pause(0.1)
+        await pilot.press("alt+h")
+        await pilot.pause(0.2)
+        assert "SELECT 42" in app2.screen.query_one("#history-preview", TextArea).text
+        await pilot.press("down")
+        await pilot.pause(0.1)
+        assert "SELECT COUNT(*) FROM customers" in app2.screen.query_one("#history-preview", TextArea).text
+        app2.screen.query_one("#history-filter", Input).value = "analytics_db"
+        await pilot.pause(0.1)
+        assert "SELECT 42" in app2.screen.query_one("#history-preview", TextArea).text
+        await pilot.click("#btn-history-load")  # Replace mode
+        await pilot.pause(0.15)
+        assert restored_query.current_sql() == "SELECT 42"
+
+        # Insert mode inserts at cursor without wiping existing text
+        editor = restored_query.query_one(".query-editor", TextArea)
+        editor.load_text("-- note\n")
+        editor.move_cursor((1, 0))
+        await pilot.press("alt+h")
+        await pilot.pause(0.2)
+        await pilot.click("#btn-history-insert")
+        await pilot.pause(0.15)
+        assert restored_query.current_sql() == "-- note\nSELECT 42"
+
+        # New Tab mode opens a new QueryTabPane with the selected SQL
+        await pilot.press("alt+h")
+        await pilot.pause(0.2)
+        await pilot.click("#btn-history-new-tab")
+        await pilot.pause(0.25)
+        assert len(list(workspace.query(QueryTabPane))) == 2
+        active_pane = workspace.get_pane(workspace.active)
+        assert isinstance(active_pane, QueryTabPane)
+        assert active_pane.current_sql() == "SELECT 42"
 
         # Alt+Up recalls history directly in the editor
+        workspace.active = restored_query.pane_id
+        restored_query.focus_primary()
+        await pilot.pause(0.05)
         restored_query.query_one(".query-editor", TextArea).load_text("")
         await pilot.press("alt+up")
         await pilot.pause(0.1)
-        assert restored_query.current_sql() == "SELECT COUNT(*) FROM customers"
+        assert restored_query.current_sql() == "SELECT 42"
 
 
 async def test_quick_jump_disconnect_and_delete_connection(tmp_path: Path) -> None:

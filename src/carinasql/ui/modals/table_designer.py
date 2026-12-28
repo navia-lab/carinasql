@@ -8,22 +8,27 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from rich.text import Text
+from textual import events
 from textual.app import ComposeResult
-from textual.containers import Horizontal
+from textual.containers import Horizontal, Vertical
 from textual.widgets import (
     Button,
     Checkbox,
     DataTable,
     Input,
     Label,
+    OptionList,
     Select,
     Static,
     TabbedContent,
     TabPane,
+    TextArea,
 )
 
 from carinasql.db import ColumnInfo, ForeignKeyInfo, IndexInfo
+from carinasql.sql_complete import CompletionItem
 from carinasql.sql_ddl import (
+    DIALECT_TYPE_PRESETS,
     ColumnDef,
     ForeignKeyDef,
     IndexDef,
@@ -37,13 +42,119 @@ from carinasql.sql_ddl import (
     build_rename_column_statement,
 )
 from carinasql.sql_utils import qualify_table
+from carinasql.ui.helpers import detect_sql_language
 from carinasql.ui.modals.base import BaseModal
+from carinasql.ui.modals.common import SqlNameModal
+from carinasql.ui.tabs.autocomplete import AutocompletePopup
 
 _FK_ACTIONS = ("NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT")
+_TYPE_PLACEHOLDERS: dict[str, str] = {
+    "postgresql": "BIGSERIAL / VARCHAR(255)",
+    "mysql": "BIGINT / VARCHAR(255)",
+    "sqlite": "INTEGER / TEXT",
+}
+_TYPE_NAV_HIDE_KEYS = frozenset({"left", "right", "home", "end"})
 
 
 def _fk_action_options(default_label: str) -> list[tuple[str, str]]:
     return [(default_label, ""), *((a, a) for a in _FK_ACTIONS)]
+
+
+def _format_col_flags(col: ColumnDef) -> str:
+    flags: list[str] = []
+    if col.is_primary_key:
+        flags.append("PK")
+    if col.auto_increment:
+        flags.append("AI")
+    if col.unique:
+        flags.append("UQ")
+    return ", ".join(flags)
+
+
+def _match_type_presets(dialect: str, query: str, *, explicit: bool) -> list[CompletionItem]:
+    presets = DIALECT_TYPE_PRESETS.get(dialect, ())
+    needle = query.strip().lower()
+    if not needle:
+        return [CompletionItem(label=p, kind="type") for p in presets] if explicit else []
+    prefix = [p for p in presets if p.lower().startswith(needle)]
+    substring = [p for p in presets if not p.lower().startswith(needle) and needle in p.lower()]
+    matches = prefix + substring
+    if len(matches) == 1 and matches[0].lower() == needle and not explicit:
+        return []
+    return [CompletionItem(label=p, kind="type") for p in matches]
+
+
+class TypePresetInput(Input):
+    """Compact data type input with dialect-aware preset autocomplete."""
+
+    def __init__(
+        self,
+        *,
+        modal: TableDesignerModal,
+        placeholder: str = "",
+        id: str | None = None,
+        classes: str = "",
+    ) -> None:
+        super().__init__(placeholder=placeholder, id=id, classes=classes)
+        self._modal = modal
+
+    def check_consume_key(self, key: str, character: str | None = None) -> bool:
+        if key in ("ctrl+space", "ctrl+@", "down"):
+            return True
+        if self._modal.type_preset_active() and key in (
+            "tab",
+            "shift+tab",
+            "up",
+            "enter",
+            "escape",
+        ):
+            return True
+        return super().check_consume_key(key, character)
+
+    async def _on_key(self, event: events.Key) -> None:
+        key = event.key
+        if key in ("ctrl+space", "ctrl+@"):
+            event.stop()
+            event.prevent_default()
+            self._modal.trigger_type_presets(explicit=True)
+            return
+
+        if self._modal.type_preset_active():
+            if key in ("down", "tab"):
+                event.stop()
+                event.prevent_default()
+                self._modal.move_type_preset(1)
+                return
+            if key in ("up", "shift+tab"):
+                event.stop()
+                event.prevent_default()
+                self._modal.move_type_preset(-1)
+                return
+            if key == "enter":
+                event.stop()
+                event.prevent_default()
+                self._modal.accept_type_preset()
+                return
+            if key == "escape":
+                event.stop()
+                event.prevent_default()
+                self._modal.hide_type_presets()
+                return
+        elif key == "down":
+            event.stop()
+            event.prevent_default()
+            self._modal.trigger_type_presets(explicit=True)
+            return
+
+        await super()._on_key(event)
+
+        if event.is_printable or key in ("backspace", "delete"):
+            self._modal.trigger_type_presets(explicit=False)
+        elif key in _TYPE_NAV_HIDE_KEYS:
+            self._modal.hide_type_presets()
+
+    def on_blur(self, _: events.Blur) -> None:
+        self._modal.hide_type_presets()
 
 
 @dataclass(slots=True)
@@ -53,6 +164,7 @@ class TableDesignResult:
     preview_sql: str
     dropped_columns: set[str]
     renamed_columns: dict[str, str]
+    open_in_sql: bool = False
 
 
 @dataclass(slots=True)
@@ -157,6 +269,8 @@ class TableDesignState:
                                 nullable=cdef.nullable,
                                 default=cdef.default,
                                 is_primary_key=cdef.is_primary_key,
+                                auto_increment=cdef.auto_increment,
+                                unique=cdef.unique,
                             ),
                             oidx,
                         )
@@ -226,6 +340,76 @@ class TableDesignState:
         proj = self.project_alter()
         return {idef.name.lower() for st, idef, _ in proj.idx_rows if st != "DROP"}
 
+    def _has_dependent_alter_ops(self, op_idx: int, name: str) -> bool:
+        tracked_names: set[str] = {name.lower()}
+        orig_payload = self.alter_ops[op_idx][1]
+        if isinstance(orig_payload, ColumnDef):
+            tracked_names.add(orig_payload.name.lower())
+        for k, p in self.alter_ops[op_idx + 1 :]:
+            if (
+                (k == "rename_col" and p[0].lower() in tracked_names)
+                or (k == "drop_col" and str(p).lower() in tracked_names)
+                or (k == "add_idx" and any(c.lower() in tracked_names for c in p.columns))
+                or (k == "add_fk" and p.column.lower() in tracked_names)
+            ):
+                return True
+        return False
+
+    def _build_validated_column(
+        self,
+        name: str,
+        dtype: str,
+        *,
+        nullable: bool,
+        default: str,
+        is_primary_key: bool,
+        auto_increment: bool,
+        unique: bool,
+        exclude_name: str | None = None,
+    ) -> ColumnDef:
+        cleaned_name = name.strip()
+        cleaned_type = dtype.strip()
+        cleaned_default = default.strip()
+        if not cleaned_name or not cleaned_type:
+            raise ValueError("Column name and data type are required.")
+        existing = self.active_column_names()
+        if exclude_name is not None:
+            existing.discard(exclude_name.lower())
+        if cleaned_name.lower() in existing:
+            raise ValueError(f"Column {cleaned_name!r} already exists.")
+        if auto_increment and cleaned_default:
+            raise ValueError(
+                f"Auto-increment/Identity column {cleaned_name!r} cannot also have a DEFAULT value."
+            )
+        if self.mode == "alter" and self.dialect == "sqlite":
+            if auto_increment:
+                raise ValueError("SQLite does not support ALTER TABLE ADD COLUMN with AUTOINCREMENT.")
+            if unique:
+                raise ValueError(
+                    "SQLite does not support ALTER TABLE ADD COLUMN UNIQUE; add a UNIQUE index instead."
+                )
+            if not nullable and not cleaned_default:
+                raise ValueError("SQLite ALTER TABLE ADD COLUMN NOT NULL requires a DEFAULT value.")
+        pk = is_primary_key if self.mode == "create" else False
+        ai = auto_increment if self.mode == "create" else False
+        if ai:
+            nullable = False
+            if self.dialect == "sqlite":
+                if cleaned_type.upper() != "INTEGER":
+                    raise ValueError("SQLite AUTOINCREMENT requires INTEGER data type.")
+                pk = True
+        if pk:
+            nullable = False
+        return ColumnDef(
+            name=cleaned_name,
+            data_type=cleaned_type,
+            nullable=nullable,
+            default=cleaned_default,
+            is_primary_key=pk,
+            auto_increment=ai,
+            unique=unique,
+        )
+
     def add_column(
         self,
         name: str,
@@ -234,31 +418,97 @@ class TableDesignState:
         nullable: bool = True,
         default: str = "",
         is_primary_key: bool = False,
+        auto_increment: bool = False,
+        unique: bool = False,
     ) -> str:
-        name = name.strip()
-        dtype = dtype.strip()
-        default = default.strip()
-        if not name or not dtype:
-            raise ValueError("Column name and data type are required.")
-        if name.lower() in self.active_column_names():
-            raise ValueError(f"Column {name!r} already exists.")
-        if self.mode == "alter" and self.dialect == "sqlite" and not nullable and not default:
-            raise ValueError("SQLite ALTER TABLE ADD COLUMN NOT NULL requires a DEFAULT value.")
-        pk = is_primary_key if self.mode == "create" else False
-        if pk:
-            nullable = False
-        cdef = ColumnDef(
-            name=name,
-            data_type=dtype,
+        cdef = self._build_validated_column(
+            name,
+            dtype,
             nullable=nullable,
             default=default,
-            is_primary_key=pk,
+            is_primary_key=is_primary_key,
+            auto_increment=auto_increment,
+            unique=unique,
         )
         if self.mode == "create":
             self.create_cols.append(cdef)
         else:
             self.alter_ops.append(("add_col", cdef))
-        return f"Added column {name}."
+        return f"Added column {cdef.name}."
+
+    def update_column(
+        self,
+        status: str,
+        old_name: str,
+        op_idx: int | None,
+        *,
+        name: str,
+        dtype: str,
+        nullable: bool = True,
+        default: str = "",
+        is_primary_key: bool = False,
+        auto_increment: bool = False,
+        unique: bool = False,
+    ) -> str:
+        if self.mode == "create":
+            if op_idx is None or not (0 <= op_idx < len(self.create_cols)):
+                raise ValueError("Select a column row to update.")
+            cdef = self._build_validated_column(
+                name,
+                dtype,
+                nullable=nullable,
+                default=default,
+                is_primary_key=is_primary_key,
+                auto_increment=auto_increment,
+                unique=unique,
+                exclude_name=old_name,
+            )
+            self.create_cols[op_idx] = cdef
+            if old_name != cdef.name:
+                old_low = old_name.lower()
+                for ix in self.create_idxs:
+                    ix.columns = [cdef.name if c.lower() == old_low else c for c in ix.columns]
+                for fk in self.create_fks:
+                    if fk.column.lower() == old_low:
+                        fk.column = cdef.name
+            return f"Updated column {cdef.name}."
+
+        if status != "ADD" or op_idx is None or not (0 <= op_idx < len(self.alter_ops)):
+            raise ValueError(
+                "Only newly added columns can be edited in-place; use Rename Col for existing columns."
+            )
+        if self.alter_ops[op_idx][0] != "add_col":
+            raise ValueError("Selected column is no longer a pending ADD operation.")
+        if self._has_dependent_alter_ops(op_idx, old_name):
+            raise ValueError(
+                f"Column {old_name!r} has later queued ops; use Reset to clear."
+            )
+        cdef = self._build_validated_column(
+            name,
+            dtype,
+            nullable=nullable,
+            default=default,
+            is_primary_key=False,
+            auto_increment=False,
+            unique=unique,
+            exclude_name=old_name,
+        )
+        self.alter_ops[op_idx] = ("add_col", cdef)
+        return f"Updated pending column {cdef.name}."
+
+    def move_column(self, index: int, delta: int) -> int:
+        if self.mode != "create":
+            raise ValueError("Column reordering is only available in create mode.")
+        if not (0 <= index < len(self.create_cols)):
+            return index
+        new_index = index + delta
+        if not (0 <= new_index < len(self.create_cols)):
+            return index
+        self.create_cols[index], self.create_cols[new_index] = (
+            self.create_cols[new_index],
+            self.create_cols[index],
+        )
+        return new_index
 
     def rename_column(self, status: str, old_name: str, new_name: str) -> str:
         if self.mode != "alter":
@@ -267,9 +517,7 @@ class TableDesignState:
             raise ValueError(f"Cannot rename dropped column {old_name!r}.")
         cleaned = new_name.strip()
         if not cleaned or cleaned == old_name:
-            raise ValueError(
-                "Enter new column name in the first field before clicking Rename Col."
-            )
+            raise ValueError("New column name must be different.")
         if cleaned.lower() != old_name.lower() and cleaned.lower() in self.active_column_names():
             raise ValueError(f"Column {cleaned!r} already exists.")
         self.alter_ops.append(("rename_col", (old_name, cleaned)))
@@ -292,20 +540,10 @@ class TableDesignState:
         if status == "DROP":
             raise ValueError(f"Column {name!r} is already marked DROP.")
         if status == "ADD" and op_idx is not None:
-            tracked_names: set[str] = {name}
-            orig_payload = self.alter_ops[op_idx][1]
-            if isinstance(orig_payload, ColumnDef):
-                tracked_names.add(orig_payload.name)
-            for k, p in self.alter_ops[op_idx + 1 :]:
-                if (
-                    (k == "rename_col" and p[0] in tracked_names)
-                    or (k == "drop_col" and p in tracked_names)
-                    or (k == "add_idx" and any(c in tracked_names for c in p.columns))
-                    or (k == "add_fk" and p.column in tracked_names)
-                ):
-                    raise ValueError(
-                        f"Column {name!r} has later queued ops; use Reset to clear."
-                    )
+            if self._has_dependent_alter_ops(op_idx, name):
+                raise ValueError(
+                    f"Column {name!r} has later queued ops; use Reset to clear."
+                )
             self.alter_ops.pop(op_idx)
             return f"Removed pending column {name}."
         self.alter_ops.append(("drop_col", name))
@@ -478,10 +716,12 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
             orig_idxs=list(indexes or []),
             orig_fks=list(foreign_keys or []),
         )
-        self._col_row_meta: list[tuple[str, str, int | None]] = []
+        self._col_row_meta: list[tuple[str, str, int | None, ColumnDef]] = []
         self._idx_row_meta: list[tuple[str, str, int | None]] = []
         self._fk_row_meta: list[tuple[str, str, int | None]] = []
         self._pending_result: TableDesignResult | None = None
+        self._editing_col: tuple[str, str, int | None] | None = None
+        self._type_popup = AutocompletePopup(self, ".td-type-autocomplete")
 
     def compose_body(self) -> ComposeResult:
         mode = self._state.mode
@@ -503,6 +743,7 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
             target = qualify_table(self._state.schema, self._state.table, dialect)
             yield Static(Text(f"Target: {target} ({dialect})"), classes="modal-meta")
 
+        type_placeholder = _TYPE_PLACEHOLDERS.get(dialect, "INTEGER / TEXT")
         with TabbedContent(id="td-tabs", classes="td-tabs"):
             with TabPane("Columns", id="td-tab-columns"):
                 yield DataTable(id="td-cols-table", cursor_type="row", zebra_stripes=True)
@@ -512,8 +753,9 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
                         id="td-col-name",
                         classes="td-compact-input td-w-name",
                     )
-                    yield Input(
-                        placeholder="INTEGER / TEXT",
+                    yield TypePresetInput(
+                        modal=self,
+                        placeholder=type_placeholder,
                         id="td-col-type",
                         classes="td-compact-input td-w-type",
                     )
@@ -522,11 +764,20 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
                         id="td-col-default",
                         classes="td-compact-input td-w-default",
                     )
+                with Horizontal(classes="td-flags-row"):
                     yield Checkbox("Null", value=True, id="td-col-nullable")
+                    if not (mode == "alter" and dialect == "sqlite"):
+                        yield Checkbox("UQ", value=False, id="td-col-unique")
                     if mode == "create":
                         yield Checkbox("PK", value=False, id="td-col-pk")
+                        yield Checkbox("AI", value=False, id="td-col-autoinc")
                 with Horizontal(classes="td-action-row"):
                     yield Button("+ Add Col", id="btn-td-add-col")
+                    yield Button("Edit Col", id="btn-td-edit-col")
+                    yield Button("Cancel Edit", id="btn-td-cancel-edit", classes="hidden")
+                    if mode == "create":
+                        yield Button("Up", id="btn-td-col-up")
+                        yield Button("Down", id="btn-td-col-down")
                     if mode == "alter":
                         yield Button("Rename Col", id="btn-td-rename-col")
                     yield Button(
@@ -608,14 +859,25 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
                             classes="btn-danger",
                         )
 
+        popup = OptionList(classes="sql-autocomplete td-type-autocomplete")
+        popup.can_focus = False
+        yield popup
+
         yield Label("SQL Preview", classes="modal-label")
-        yield Static("", id="td-sql-preview", classes="modal-preview")
+        yield TextArea(
+            "",
+            language=detect_sql_language(),
+            read_only=True,
+            show_line_numbers=False,
+            id="td-sql-preview",
+        )
         yield Static("", id="td-status", classes="modal-status")
 
     def compose_buttons(self) -> ComposeResult:
         yield Button("Cancel", id="btn-td-cancel")
         if self._state.mode == "alter":
             yield Button("Reset", id="btn-td-reset")
+        yield Button("Open in SQL Tab", id="btn-td-open-sql", disabled=True)
         yield Button(
             "Preview & Execute",
             id="btn-td-ok",
@@ -625,7 +887,7 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
 
     def on_mount(self) -> None:
         cols_tbl = self.query_one("#td-cols-table", DataTable)
-        cols_tbl.add_columns("St", "Column", "Type", "Null", "Default", "PK")
+        cols_tbl.add_columns("St", "Column", "Type", "Null", "Default", "Flags")
         idx_tbl = self.query_one("#td-idx-table", DataTable)
         idx_tbl.add_columns("St", "Index", "Unique", "Columns")
         fk_tbl = self.query_one("#td-fk-table", DataTable)
@@ -638,6 +900,42 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
 
     def _set_status(self, message: str, kind: str = "") -> None:
         self.set_status("#td-status", message, kind)
+
+    def type_preset_active(self) -> bool:
+        return self._type_popup.is_active()
+
+    def hide_type_presets(self) -> None:
+        self._type_popup.hide()
+
+    def move_type_preset(self, delta: int) -> None:
+        self._type_popup.move(delta)
+
+    def trigger_type_presets(self, *, explicit: bool) -> None:
+        inp = self.query_one("#td-col-type", TypePresetInput)
+        items = _match_type_presets(self._state.dialect, inp.value, explicit=explicit)
+        container = self.query_one(".modal-dialog", Vertical).content_region
+        self._type_popup.show(
+            0,
+            items,
+            container=container,
+            anchor_x=inp.region.x,
+            anchor_y=inp.region.y + inp.region.height,
+            flip_above_y=inp.region.y,
+        )
+
+    def accept_type_preset(self) -> None:
+        inp = self.query_one("#td-col-type", TypePresetInput)
+
+        def _apply(item: CompletionItem, _replace_start: int) -> None:
+            inp.value = item.label
+            inp.cursor_position = len(item.label)
+            inp.focus()
+
+        self._type_popup.take_selected(_apply)
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        if event.option_list.has_class("td-type-autocomplete"):
+            self.accept_type_preset()
 
     def _refresh_all(self) -> None:
         cols_tbl = self.query_one("#td-cols-table", DataTable)
@@ -658,9 +956,9 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
                     Text(col.data_type),
                     Text("YES" if col.nullable else "NO"),
                     Text(col.default),
-                    Text("PK" if col.is_primary_key else ""),
+                    Text(_format_col_flags(col)),
                 )
-                self._col_row_meta.append(("NEW", col.name, i))
+                self._col_row_meta.append(("NEW", col.name, i, col))
             for i, ix in enumerate(self._state.create_idxs):
                 idx_tbl.add_row(
                     Text("NEW"),
@@ -691,9 +989,9 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
                     Text(cdef.data_type),
                     Text("YES" if cdef.nullable else "NO"),
                     Text(cdef.default),
-                    Text("PK" if cdef.is_primary_key else ""),
+                    Text(_format_col_flags(cdef)),
                 )
-                self._col_row_meta.append((st, cdef.name, oidx))
+                self._col_row_meta.append((st, cdef.name, oidx, cdef))
             for st, idef, oidx in proj.idx_rows:
                 idx_tbl.add_row(
                     Text(st),
@@ -716,8 +1014,9 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
                 )
                 self._fk_row_meta.append((st, fdef.name, oidx))
 
-        preview_box = self.query_one("#td-sql-preview", Static)
+        preview_box = self.query_one("#td-sql-preview", TextArea)
         ok_btn = self.query_one("#btn-td-ok", Button)
+        open_sql_btn = self.query_one("#btn-td-open-sql", Button)
         table_name_input = (
             self.query_one("#td-table-name", Input).value if self._state.mode == "create" else ""
         )
@@ -725,65 +1024,196 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
             pending, text = self._state.build_result(table_name_input)
         except ValueError as exc:
             self._pending_result = None
-            preview_box.update(Text(f"-- Error: {exc}"))
+            preview_box.load_text(f"-- Error: {exc}")
             ok_btn.disabled = True
+            open_sql_btn.disabled = True
             return
         self._pending_result = pending
-        preview_box.update(Text(text))
+        preview_box.load_text(text)
         ok_btn.disabled = pending is None
+        open_sql_btn.disabled = pending is None
 
-    def _add_column(self) -> None:
+    def _clear_col_form(self) -> None:
+        with self.prevent(Checkbox.Changed):
+            self.query_one("#td-col-name", Input).value = ""
+            self.query_one("#td-col-type", Input).value = ""
+            self.query_one("#td-col-default", Input).value = ""
+            self.query_one("#td-col-nullable", Checkbox).value = True
+            uq = self.query("#td-col-unique")
+            if uq:
+                uq.first(Checkbox).value = False
+            if self._state.mode == "create":
+                self.query_one("#td-col-pk", Checkbox).value = False
+                self.query_one("#td-col-autoinc", Checkbox).value = False
+
+    def _begin_edit_column(self, row_idx: int | None = None) -> None:
+        if row_idx is None:
+            row_idx = self.query_one("#td-cols-table", DataTable).cursor_row
+        if row_idx is None or not (0 <= row_idx < len(self._col_row_meta)):
+            self._set_status("Select a column row to edit.", "error")
+            return
+        status, name, op_idx, cdef = self._col_row_meta[row_idx]
+        if self._state.mode == "alter":
+            if status != "ADD" or op_idx is None:
+                self._set_status(
+                    "Only newly added columns can be edited in-place; use Rename Col for existing columns.",
+                    "error",
+                )
+                return
+            if self._state._has_dependent_alter_ops(op_idx, name):
+                self._set_status(
+                    f"Column {name!r} has later queued ops; use Reset to clear.",
+                    "error",
+                )
+                return
+
+        with self.prevent(Checkbox.Changed):
+            self.query_one("#td-col-name", Input).value = cdef.name
+            self.query_one("#td-col-type", Input).value = cdef.data_type
+            self.query_one("#td-col-default", Input).value = cdef.default
+            self.query_one("#td-col-nullable", Checkbox).value = cdef.nullable
+            uq = self.query("#td-col-unique")
+            if uq:
+                uq.first(Checkbox).value = cdef.unique
+            if self._state.mode == "create":
+                self.query_one("#td-col-pk", Checkbox).value = cdef.is_primary_key
+                self.query_one("#td-col-autoinc", Checkbox).value = cdef.auto_increment
+
+        self.hide_type_presets()
+        self._editing_col = (status, name, op_idx)
+        self.query_one("#btn-td-add-col", Button).label = "Update Col"
+        self.query_one("#btn-td-cancel-edit", Button).remove_class("hidden")
+        self._set_status(f"Editing column {name}.")
+        self.query_one("#td-col-name", Input).focus()
+
+    def _cancel_edit_column(self) -> None:
+        self._editing_col = None
+        self._clear_col_form()
+        self.query_one("#btn-td-add-col", Button).label = "+ Add Col"
+        self.query_one("#btn-td-cancel-edit", Button).add_class("hidden")
+
+    def _save_or_add_column(self) -> None:
         name = self.query_one("#td-col-name", Input).value
         dtype = self.query_one("#td-col-type", Input).value
         default = self.query_one("#td-col-default", Input).value
         nullable = self.query_one("#td-col-nullable", Checkbox).value
+        uq = self.query("#td-col-unique")
+        unique = uq.first(Checkbox).value if uq else False
         is_pk = (
             self.query_one("#td-col-pk", Checkbox).value
             if self._state.mode == "create"
             else False
         )
+        auto_inc = (
+            self.query_one("#td-col-autoinc", Checkbox).value
+            if self._state.mode == "create"
+            else False
+        )
+        self.hide_type_presets()
         try:
-            msg = self._state.add_column(
-                name, dtype, nullable=nullable, default=default, is_primary_key=is_pk
-            )
+            if self._editing_col is not None:
+                status, old_name, op_idx = self._editing_col
+                msg = self._state.update_column(
+                    status,
+                    old_name,
+                    op_idx,
+                    name=name,
+                    dtype=dtype,
+                    nullable=nullable,
+                    default=default,
+                    is_primary_key=is_pk,
+                    auto_increment=auto_inc,
+                    unique=unique,
+                )
+            else:
+                msg = self._state.add_column(
+                    name,
+                    dtype,
+                    nullable=nullable,
+                    default=default,
+                    is_primary_key=is_pk,
+                    auto_increment=auto_inc,
+                    unique=unique,
+                )
         except ValueError as exc:
             self._set_status(str(exc), "error")
             return
-        self.query_one("#td-col-name", Input).value = ""
-        self.query_one("#td-col-type", Input).value = ""
-        self.query_one("#td-col-default", Input).value = ""
-        if self._state.mode == "create":
-            self.query_one("#td-col-pk", Checkbox).value = False
+        if self._editing_col is not None:
+            self._cancel_edit_column()
+        else:
+            self._clear_col_form()
         self._set_status(msg, "ok")
         self._refresh_all()
+        self.query_one("#td-col-name", Input).focus()
+
+    def _move_column(self, delta: int) -> None:
+        if self._state.mode != "create":
+            return
+        cols_tbl = self.query_one("#td-cols-table", DataTable)
+        row_idx = cols_tbl.cursor_row
+        if row_idx is None or not (0 <= row_idx < len(self._state.create_cols)):
+            self._set_status("Select a column row to reorder.", "error")
+            return
+        if self._editing_col is not None:
+            self._cancel_edit_column()
+        new_idx = self._state.move_column(row_idx, delta)
+        if new_idx == row_idx:
+            return
+        self._refresh_all()
+        cols_tbl.move_cursor(row=new_idx, animate=False)
+        self._set_status(f"Moved column to position {new_idx + 1}.", "ok")
 
     def _rename_column(self) -> None:
         row_idx = self.query_one("#td-cols-table", DataTable).cursor_row
         if row_idx is None or not (0 <= row_idx < len(self._col_row_meta)):
             self._set_status("Select a column row to rename.", "error")
             return
-        status, old_name, _ = self._col_row_meta[row_idx]
-        new_name = self.query_one("#td-col-name", Input).value
-        try:
-            msg = self._state.rename_column(status, old_name, new_name)
-        except ValueError as exc:
-            self._set_status(str(exc), "error")
+        status, old_name, _, _ = self._col_row_meta[row_idx]
+        if status == "DROP":
+            self._set_status(f"Cannot rename dropped column {old_name!r}.", "error")
             return
-        self.query_one("#td-col-name", Input).value = ""
-        self._set_status(msg, "ok")
-        self._refresh_all()
+
+        def _on_renamed(new_name: str | None) -> None:
+            if not new_name:
+                return
+            try:
+                msg = self._state.rename_column(status, old_name, new_name)
+            except ValueError as exc:
+                self._set_status(str(exc), "error")
+                return
+            if self._editing_col is not None:
+                self._cancel_edit_column()
+            self._set_status(msg, "ok")
+            self._refresh_all()
+
+        self.app.push_screen(
+            SqlNameModal(
+                f"Rename Column: {old_name}",
+                label="New column name",
+                initial_value=old_name,
+                placeholder="new_column_name",
+                confirm_label="Rename",
+                disallow_value=old_name,
+                preview_builder=lambda n: build_rename_column_statement(
+                    self._state.dialect, self._state.schema, self._state.table, old_name, n
+                )[1],
+            ),
+            _on_renamed,
+        )
 
     def _delete_column(self) -> None:
         row_idx = self.query_one("#td-cols-table", DataTable).cursor_row
         if row_idx is None or not (0 <= row_idx < len(self._col_row_meta)):
             self._set_status("Select a column row to remove/drop.", "error")
             return
-        status, name, op_idx = self._col_row_meta[row_idx]
+        status, name, op_idx, _ = self._col_row_meta[row_idx]
         try:
             msg = self._state.delete_column(status, name, op_idx)
         except ValueError as exc:
             self._set_status(str(exc), "error")
             return
+        if self._editing_col is not None:
+            self._cancel_edit_column()
         self._set_status(msg, "ok")
         self._refresh_all()
 
@@ -801,6 +1231,7 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
         self.query_one("#td-idx-unique", Checkbox).value = False
         self._set_status(msg, "ok")
         self._refresh_all()
+        self.query_one("#td-idx-name", Input).focus()
 
     def _delete_index(self) -> None:
         row_idx = self.query_one("#td-idx-table", DataTable).cursor_row
@@ -813,6 +1244,8 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
         except ValueError as exc:
             self._set_status(str(exc), "error")
             return
+        if self._editing_col is not None and status == "ADD":
+            self._cancel_edit_column()
         self._set_status(msg, "ok")
         self._refresh_all()
 
@@ -843,6 +1276,7 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
         self.query_one("#td-fk-on-update", Select).value = ""
         self._set_status(msg, "ok")
         self._refresh_all()
+        self.query_one("#td-fk-col", Input).focus()
 
     def _delete_fk(self) -> None:
         row_idx = self.query_one("#td-fk-table", DataTable).cursor_row
@@ -855,16 +1289,51 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
         except ValueError as exc:
             self._set_status(str(exc), "error")
             return
+        if self._editing_col is not None and status == "ADD":
+            self._cancel_edit_column()
         self._set_status(msg, "ok")
         self._refresh_all()
 
+    def action_cancel(self) -> None:
+        if self.type_preset_active():
+            self.hide_type_presets()
+            return
+        if self._editing_col is not None:
+            self._cancel_edit_column()
+            self._set_status("Cancelled column edit.")
+            return
+        self.dismiss(None)
+
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
-        if self._state.mode == "create" and event.checkbox.id == "td-col-pk" and event.value:
+        if self._state.mode != "create":
+            return
+        if event.checkbox.id == "td-col-pk" and event.value:
             self.query_one("#td-col-nullable", Checkbox).value = False
+        elif event.checkbox.id == "td-col-autoinc" and event.value:
+            self.query_one("#td-col-nullable", Checkbox).value = False
+            self.query_one("#td-col-pk", Checkbox).value = True
+            type_inp = self.query_one("#td-col-type", Input)
+            if not type_inp.value.strip():
+                type_inp.value = "INTEGER" if self._state.dialect == "sqlite" else "BIGINT"
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        if event.data_table.id == "td-cols-table":
+            self._begin_edit_column(event.cursor_row)
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "td-table-name":
             self._refresh_all()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        inp_id = event.input.id
+        if inp_id == "td-table-name":
+            self.query_one("#td-col-name", Input).focus()
+        elif inp_id in ("td-col-name", "td-col-type", "td-col-default"):
+            self._save_or_add_column()
+        elif inp_id in ("td-idx-name", "td-idx-cols"):
+            self._add_index()
+        elif inp_id in ("td-fk-col", "td-fk-ref-table", "td-fk-ref-col", "td-fk-name"):
+            self._add_fk()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         btn_id = event.button.id
@@ -872,10 +1341,21 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
             self.dismiss(None)
         elif btn_id == "btn-td-reset":
             self._state.alter_ops.clear()
+            if self._editing_col is not None:
+                self._cancel_edit_column()
             self._set_status("Cleared pending changes.")
             self._refresh_all()
         elif btn_id == "btn-td-add-col":
-            self._add_column()
+            self._save_or_add_column()
+        elif btn_id == "btn-td-edit-col":
+            self._begin_edit_column()
+        elif btn_id == "btn-td-cancel-edit":
+            self._cancel_edit_column()
+            self._set_status("Cancelled column edit.")
+        elif btn_id == "btn-td-col-up":
+            self._move_column(-1)
+        elif btn_id == "btn-td-col-down":
+            self._move_column(1)
         elif btn_id == "btn-td-rename-col":
             self._rename_column()
         elif btn_id == "btn-td-del-col":
@@ -888,6 +1368,20 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
             self._add_fk()
         elif btn_id == "btn-td-del-fk":
             self._delete_fk()
+        elif btn_id == "btn-td-open-sql":
+            if self._pending_result is None:
+                self._set_status("No valid DDL changes to open.", "error")
+                return
+            self.dismiss(
+                TableDesignResult(
+                    table_name=self._pending_result.table_name,
+                    statements=self._pending_result.statements,
+                    preview_sql=self._pending_result.preview_sql,
+                    dropped_columns=self._pending_result.dropped_columns,
+                    renamed_columns=self._pending_result.renamed_columns,
+                    open_in_sql=True,
+                )
+            )
         elif btn_id == "btn-td-ok":
             if self._pending_result is None:
                 self._set_status("No valid DDL changes to execute.", "error")

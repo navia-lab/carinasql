@@ -397,3 +397,287 @@ async def test_table_markup_safety_discard_refresh_binary_block_and_non_nullable
         await wait_until(pilot, lambda: not pane.has_staged_changes())
         assert str(grid.get_cell_at((0, 0))) == "1"
         assert str(grid.get_cell_at((0, 1))) == "[/]"
+
+
+async def test_null_styling_quick_null_cell_detail_edit_and_json_editor(tmp_path: Path) -> None:
+    app, _ = make_demo_app(tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_until(pilot, lambda: bool(app.drivers))
+        conn_id = next(iter(app.drivers.keys()))
+        drv = app.drivers[conn_id]
+        drv.execute_ddl(
+            'CREATE TABLE "main"."docs" ('
+            '"id" INTEGER PRIMARY KEY, '
+            '"title" TEXT NOT NULL, '
+            '"payload" JSON, '
+            '"note" TEXT'
+            ")"
+        )
+        drv.execute_ddl(
+            'INSERT INTO "main"."docs" ("id", "title", "payload", "note") '
+            'VALUES (1, \'alpha\', \'{"k":1}\', NULL), (2, \'beta\', \'[]\', \'NULL\')'
+        )
+        await app.refresh_sidebar()
+
+        pane = await open_table_and_wait(app, pilot, conn_id, "main", "docs", "table")
+        grid = pane.query_one(".data-grid", DataTable)
+
+        # SQL NULL has italic muted style; literal string "NULL" does not
+        null_cell = grid.get_cell_at((0, 3))
+        literal_null_cell = grid.get_cell_at((1, 3))
+        assert str(null_cell) == "NULL"
+        assert str(literal_null_cell) == "NULL"
+        assert "italic" in str(null_cell.style)
+        assert "italic" not in str(literal_null_cell.style)
+
+        # Quick Set-NULL 'n' rejected on NOT NULL column, works on nullable column
+        grid.move_cursor(row=0, column=1)
+        await pilot.press("n")
+        await pilot.pause(0.1)
+        assert not pane.has_staged_changes()
+
+        grid.move_cursor(row=1, column=3)
+        await pilot.press("n")
+        await wait_until(pilot, lambda: pane.has_staged_changes())
+        assert pane._effective_cell_value(1, "note") is None
+        await pilot.press("u")
+        await wait_until(pilot, lambda: not pane.has_staged_changes())
+
+        # CellDetailModal highlights JSON and Edit button jumps to EditCellModal
+        grid.move_cursor(row=0, column=2)
+        await pilot.press("v")
+        await wait_modal(app, pilot, CellDetailModal)
+        detail_ta = app.screen.query_one("#cell-detail-text", TextArea)
+        assert detail_ta.language == "json"
+        await pilot.click("#btn-cell-edit")
+        await wait_modal(app, pilot, EditCellModal)
+        edit_ta = app.screen.query_one("#edit-cell-textarea", TextArea)
+        assert not edit_ta.has_class("hidden")
+        assert edit_ta.language == "json"
+        assert '"k": 1' in edit_ta.text
+
+        # Invalid JSON on JSON column blocks staging
+        edit_ta.load_text("{bad json")
+        await pilot.pause(0.1)
+        await pilot.click("#btn-edit-apply")
+        await pilot.pause(0.1)
+        assert isinstance(app.screen, EditCellModal)
+        assert "Invalid JSON" in str(app.screen.query_one("#edit-cell-status").render())
+
+        # Valid minified JSON formats and stages via Ctrl+S
+        edit_ta.load_text('{"k":2,"ok":true}')
+        await pilot.pause(0.05)
+        await pilot.click("#btn-edit-format-json")
+        await pilot.pause(0.1)
+        assert '"k": 2' in edit_ta.text
+        await pilot.press("ctrl+s")
+        await wait_until(pilot, lambda: not isinstance(app.screen, EditCellModal))
+        assert pane.has_staged_changes()
+
+
+async def test_insert_row_null_toggle_multiline_and_fk_lookup(tmp_path: Path) -> None:
+    from carinasql.ui.modals import FkLookupModal
+
+    app, _ = make_demo_app(tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_until(pilot, lambda: bool(app.drivers))
+        conn_id = next(iter(app.drivers.keys()))
+        pane = await open_table_and_wait(app, pilot, conn_id, "main", "orders", "table")
+
+        await pilot.press("i")
+        await wait_modal(app, pilot, InsertRowModal)
+
+        # FK lookup button on customer_id (col 1) picks customer row
+        await pilot.click("#ins-fk-1")
+        await wait_modal(app, pilot, FkLookupModal)
+        await wait_until(
+            pilot, lambda: app.screen.query_one("#fk-lookup-list", OptionList).option_count == 10
+        )
+        app.screen.query_one("#fk-lookup-filter", Input).value = "Binh Tran"
+        await pilot.pause(0.1)
+        await pilot.press("enter")
+        await wait_modal(app, pilot, InsertRowModal)
+        assert app.screen.query_one("#ins-col-1", Input).value == "2"
+
+        # Fill required fields; uncheck NULL on notes (col 4) with empty string -> inserts ''
+        app.screen.query_one("#ins-col-2", Input).value = "paid"
+        app.screen.query_one("#ins-col-3", Input).value = "55.0"
+        app.screen.query_one("#ins-null-4").value = False
+        app.screen.query_one("#ins-col-5", Input).value = "2026-12-20"
+        await pilot.pause(0.05)
+
+        # Toggle multiline on notes field and back
+        app.screen.query_one("#ins-ml-4").scroll_visible(animate=False)
+        await pilot.pause(0.1)
+        await pilot.click("#ins-ml-4")
+        await pilot.pause(0.15)
+        assert isinstance(app.screen.query_one("#ins-col-4"), TextArea)
+        await pilot.click("#ins-ml-4")
+        await pilot.pause(0.15)
+        assert isinstance(app.screen.query_one("#ins-col-4"), Input)
+
+        await pilot.click("#btn-ins-ok")
+        await wait_until(pilot, lambda: pane.total_rows == 16)
+        row = app.drivers[conn_id].execute_query(
+            "SELECT customer_id, notes FROM orders WHERE ordered_at = '2026-12-20'"
+        ).rows
+        assert row == [(2, "")]
+
+        # SQLite PK column omits #ins-null-0 checkbox
+        await pilot.press("i")
+        await wait_modal(app, pilot, InsertRowModal)
+        assert len(app.screen.query("#ins-null-0")) == 0
+        await pilot.press("escape")
+        await wait_until(pilot, lambda: not isinstance(app.screen, InsertRowModal))
+
+
+async def test_audit_regressions_json_dict_pk_null_subtabs_and_fk_skip_null(
+    tmp_path: Path,
+) -> None:
+    from carinasql.db import ColumnInfo, ForeignKeyInfo
+    from carinasql.ui.helpers import format_full_cell, raw_cell_text
+    from carinasql.ui.modals import FkLookupModal
+
+    # 1. PostgreSQL dict/list JSON values serialize cleanly (not Python repr)
+    pg_doc = {"active": True, "missing": None, "tags": ["a", "b"]}
+    assert raw_cell_text(pg_doc) == '{"active": true, "missing": null, "tags": ["a", "b"]}'
+    disp, lang = format_full_cell(pg_doc)
+    assert lang == "json"
+    assert '"active": true' in disp and '"missing": null' in disp
+
+    app, _ = make_demo_app(tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await wait_until(pilot, lambda: bool(app.drivers))
+        conn_id = next(iter(app.drivers.keys()))
+        drv = app.drivers[conn_id]
+
+        # CellDetailModal shows formatted JSON for dict values
+        app.push_screen(CellDetailModal("payload", pg_doc))
+        await wait_modal(app, pilot, CellDetailModal)
+        detail_ta = app.screen.query_one("#cell-detail-text", TextArea)
+        assert detail_ta.language == "json"
+        assert '"missing": null' in detail_ta.text
+        assert len(app.screen.query("#btn-cell-edit")) == 0
+        app.pop_screen()
+
+        # EditCellModal on non-JSON TEXT column edited to plain text clears error status
+        app.push_screen(
+            EditCellModal(
+                dialect="sqlite",
+                schema="main",
+                table="docs",
+                column="note",
+                data_type="TEXT",
+                nullable=True,
+                current_value='{"a":1}',
+                pk_values={"id": 1},
+            )
+        )
+        await wait_modal(app, pilot, EditCellModal)
+        ta = app.screen.query_one("#edit-cell-textarea", TextArea)
+        ta.load_text("plain text now")
+        await pilot.pause(0.1)
+        status = app.screen.query_one("#edit-cell-status")
+        assert not status.has_class("error")
+        app.pop_screen()
+
+        # EditCellModal toggling Multiline reveals Format JSON button
+        app.push_screen(
+            EditCellModal(
+                dialect="sqlite",
+                schema="main",
+                table="docs",
+                column="note",
+                data_type="TEXT",
+                nullable=True,
+                current_value="short",
+                pk_values={"id": 1},
+            )
+        )
+        await wait_modal(app, pilot, EditCellModal)
+        assert app.screen.query_one("#btn-edit-format-json").has_class("hidden")
+        await pilot.click("#btn-edit-toggle-mode")
+        await pilot.pause(0.1)
+        assert not app.screen.query_one("#btn-edit-format-json").has_class("hidden")
+        app.pop_screen()
+
+        # InsertRowModal Duplicate Row serializes dict JSON value cleanly and focuses first enabled input
+        app.push_screen(
+            InsertRowModal(
+                dialect="postgresql",
+                schema="public",
+                table="docs",
+                columns=[
+                    ColumnInfo("note", "TEXT", True, None, False),
+                    ColumnInfo("payload", "JSONB", True, None, False),
+                ],
+                initial_values={"note": None, "payload": pg_doc},
+            )
+        )
+        await wait_modal(app, pilot, InsertRowModal)
+        assert '"missing": null' in app.screen.query_one("#ins-col-1", TextArea).text
+        assert app.focused is app.screen.query_one("#ins-col-1")
+        app.pop_screen()
+
+        # When every preferred column starts NULL (disabled), focus falls back to #ins-null-0
+        app.push_screen(
+            InsertRowModal(
+                dialect="postgresql",
+                schema="public",
+                table="docs",
+                columns=[
+                    ColumnInfo("note", "TEXT", True, None, False),
+                    ColumnInfo("payload", "JSONB", True, None, False),
+                ],
+                initial_values={"note": None, "payload": None},
+            )
+        )
+        await wait_modal(app, pilot, InsertRowModal)
+        assert app.focused is app.screen.query_one("#ins-null-0")
+        app.pop_screen()
+
+        # Quick Set-NULL 'n' blocked on SQLite PK column and ignored on non-Data sub-tabs
+        pane = await open_table_and_wait(app, pilot, conn_id, "main", "orders", "table")
+        grid = pane.query_one(".data-grid", DataTable)
+        grid.move_cursor(row=0, column=0)  # id PK
+        await pilot.press("n")
+        await pilot.pause(0.1)
+        assert not pane.has_staged_changes()
+
+        grid.move_cursor(row=0, column=4)  # notes (nullable)
+        pane.select_subtab(1)  # Columns tab
+        await pilot.pause(0.1)
+        await pilot.press("n")
+        await pilot.pause(0.1)
+        assert not pane.has_staged_changes()
+
+        # FkLookupModal skips NULL referenced values and passes cached_total=0
+        drv.execute_ddl('CREATE TABLE "main"."ref_p" ("code" TEXT UNIQUE, "label" TEXT)')
+        drv.execute_ddl(
+            'INSERT INTO "main"."ref_p" ("code", "label") VALUES (NULL, \'empty\'), (\'A\', \'alpha\')'
+        )
+        seen_cached: list[int | None] = []
+        orig_fetch = drv.fetch_page
+
+        def _spy_fetch(*args, **kwargs):
+            seen_cached.append(args[7] if len(args) > 7 else kwargs.get("cached_total"))
+            return orig_fetch(*args, **kwargs)
+
+        drv.fetch_page = _spy_fetch  # type: ignore[method-assign]
+        try:
+            app.push_screen(
+                FkLookupModal(
+                    driver=drv,
+                    schema="main",
+                    fk=ForeignKeyInfo("p_code", "ref_p", "code", "", ""),
+                )
+            )
+            await wait_modal(app, pilot, FkLookupModal)
+            await wait_until(
+                pilot, lambda: app.screen.query_one("#fk-lookup-list", OptionList).option_count == 1
+            )
+            assert seen_cached == [0]
+            opt_text = str(app.screen.query_one("#fk-lookup-list", OptionList).get_option_at_index(0).prompt)
+            assert "alpha" in opt_text and "empty" not in opt_text
+        finally:
+            drv.fetch_page = orig_fetch  # type: ignore[method-assign]

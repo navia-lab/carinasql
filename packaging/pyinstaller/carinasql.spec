@@ -35,6 +35,7 @@ hiddenimports = [
 for pkg_name in (
     "tree_sitter",
     "tree_sitter_sql",
+    "tree_sitter_json",
     "psycopg",
     "psycopg_binary",
     "cryptography",
@@ -72,6 +73,7 @@ required_markers = {
     "asyncssh": lambda items: any(name == "asyncssh" or name.startswith("asyncssh.") for name in items),
     "bcrypt": lambda items: any("bcrypt" in name for name in items),
     "tree_sitter_sql": lambda items: any("tree_sitter_sql" in name for name in items),
+    "tree_sitter_json": lambda items: any("tree_sitter_json" in name for name in items),
 }
 missing = [label for label, check in required_markers.items() if not check(combined)]
 if missing:

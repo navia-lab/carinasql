@@ -392,6 +392,8 @@ async def test_csv_import_modal_invalidates_stale_loaded_file(tmp_path: Path) ->
         pane.open_import_csv()
         await pilot.pause(0.15)
         assert isinstance(app.screen, CsvImportModal)
+        labels = [str(w.render()) for w in app.screen.query(".csv-opt-label")]
+        assert "Batch:" in labels
         app.screen.query_one("#csv-path-input", Input).value = str(csv_ok)
         await pilot.click("#btn-csv-load")
         await pilot.pause(0.25)

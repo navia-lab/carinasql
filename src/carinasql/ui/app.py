@@ -197,7 +197,7 @@ class CarinaApp(App[None]):
                                 "  Alt+T / M / R      Toggle manual txn / Commit / Rollback  |  Alt+L: row limit\n"
                                 "  Alt+H              History  |  Tab / Ctrl+Space: autocomplete  |  x: export\n"
                                 "  Table grid         /: filter (Enter/Ctrl+L/c)  s: sort  i: +row  Ctrl+D: dup\n"
-                                "                     e: edit  d: del  Ctrl+S: save  u: revert  g: FK\n"
+                                "                     e: edit  n: NULL  d: del  Ctrl+S: save  u: revert  g: FK\n"
                                 "                     v: view cell  y: copy cell  p: page size  [/]: page  1..5: sub-tabs"
                             ),
                             classes="welcome-body",
@@ -1084,6 +1084,10 @@ class CarinaApp(App[None]):
             on_state_changed=self.save_workspace,
             on_schema_changed=lambda: self.run_worker(self.refresh_sidebar(), exclusive=False),
             on_switch_database=self._prompt_query_tab_database,
+            on_open_new_query_tab=lambda cid, sql, db: self.run_worker(
+                self.open_query_tab(cid, initial_sql=sql, database=db),
+                exclusive=False,
+            ),
             editor_percent=self._query_editor_percent,
             on_editor_resized=self._handle_editor_resized,
         )

@@ -309,6 +309,7 @@ class CsvImportModal(BaseModal[ImportResult | None]):
                 allow_blank=False,
                 id="csv-delimiter",
             )
+            yield Static("Batch:", classes="csv-opt-label")
             yield Input(value="500", placeholder="500", id="csv-batch-size")
             yield Checkbox("Header", value=True, id="csv-has-header")
             yield Checkbox("Empty->NULL", value=True, id="csv-empty-null")

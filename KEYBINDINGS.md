@@ -31,7 +31,9 @@
 
 | Key | Action |
 | --- | --- |
+| `/` | Focus session filter input (`Escape` returns to table) |
 | `r` | Refresh active sessions / processlist |
+| `a` | Cycle auto-refresh interval (`Off` / `2s` / `5s`) |
 | `c` | Cancel running query on selected session (with SQL confirmation) |
 | `k` | Kill / terminate selected session (with SQL confirmation) |
 | `v` | Open full query text in detail viewer |
@@ -69,6 +71,7 @@
 | `r` | Reload table data and metadata |
 | `i` / `Ctrl+D` | Insert new row / duplicate selected row with SQL preview |
 | `e` / `Enter` on cell | Stage inline cell edit (tables with primary key) |
+| `n` | Stage `NULL` on selected nullable non-PK cell |
 | `d` | Toggle staged delete on selected row |
 | `Ctrl+S` / `u` (table tab) | Commit staged changes atomically / revert staged changes |
 | `g` | Follow foreign key to filtered target table tab |

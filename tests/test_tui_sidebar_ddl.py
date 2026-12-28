@@ -837,10 +837,11 @@ async def test_table_designer_create_and_alter_table_and_readonly(tmp_path: Path
         await pilot.click("#btn-td-add-fk")
         await pilot.pause(0.1)
 
-        preview_text = str(app.screen.query_one("#td-sql-preview", Static).render())
+        preview_text = app.screen.query_one("#td-sql-preview", TextArea).text
         assert 'CREATE TABLE "main"."notes"' in preview_text
         assert 'CREATE INDEX "main"."idx_notes_cust" ON "notes" ("customer_id")' in preview_text
         assert app.screen.query_one("#btn-td-ok", Button).disabled is False
+        assert app.screen.query_one("#btn-td-open-sql", Button).disabled is False
 
         await pilot.click("#btn-td-ok")
         await pilot.pause(0.15)
@@ -894,9 +895,13 @@ async def test_table_designer_create_and_alter_table_and_readonly(tmp_path: Path
         cols_tbl = app.screen.query_one("#td-cols-table", DataTable)
         cols_tbl.move_cursor(row=2, animate=False)
         await pilot.pause(0.05)
-        app.screen.query_one("#td-col-name", Input).value = "content"
         await pilot.click("#btn-td-rename-col")
-        await pilot.pause(0.1)
+        await pilot.pause(0.15)
+        assert isinstance(app.screen, SqlNameModal)
+        app.screen.query_one("#sql-name-input", Input).value = "content"
+        await pilot.click("#btn-name-ok")
+        await pilot.pause(0.15)
+        assert isinstance(app.screen, TableDesignerModal)
 
         # Drop old index and add new index
         await pilot.click("#--content-tab-td-tab-indexes")
@@ -1000,3 +1005,238 @@ async def test_sessions_modal_refresh_preserves_inflight_cancel(tmp_path: Path) 
 
         assert cancelled == [(101, False)]
         assert "Cancelled 101" in str(app.screen.query_one("#sessions-status", Static).render())
+
+
+async def test_table_designer_inline_edit_reorder_presets_enter_and_open_sql(
+    tmp_path: Path,
+) -> None:
+    db_path = ensure_demo_db(tmp_path / "designer_v2.db")
+    profile = ConnectionProfile(name="demo", dialect="sqlite", file_path=str(db_path))
+    app = CarinaApp(initial_profile=profile, store=ConnectionStore(tmp_path / "conns.json"))
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause(0.3)
+        tree = app.query_one("#schema-tree", Tree)
+        schema_node = find_tree_node(tree, kind="schema", schema="main")
+        assert schema_node is not None
+        tree.focus()
+        tree.move_cursor(schema_node, animate=False)
+        await pilot.pause(0.1)
+        await pilot.press("a")
+        await pilot.pause(0.15)
+        app.screen.query_one("#actions-filter", Input).value = "create table"
+        await pilot.pause(0.1)
+        await pilot.press("enter")
+        await pilot.pause(0.2)
+        assert isinstance(app.screen, TableDesignerModal)
+
+        # Enter in table name focuses column name
+        tbl_inp = app.screen.query_one("#td-table-name", Input)
+        tbl_inp.value = "logs"
+        tbl_inp.focus()
+        await pilot.press("enter")
+        await pilot.pause(0.05)
+        assert app.focused is app.screen.query_one("#td-col-name", Input)
+
+        # Check AI auto-sets PK, non-null, and INTEGER type; Enter adds column
+        app.screen.query_one("#td-col-name", Input).value = "id"
+        app.screen.query_one("#td-col-autoinc", Checkbox).value = True
+        await pilot.pause(0.05)
+        assert app.screen.query_one("#td-col-type", Input).value == "INTEGER"
+        assert app.screen.query_one("#td-col-pk", Checkbox).value is True
+        await pilot.press("enter")
+        await pilot.pause(0.1)
+
+        # Type preset autocomplete opens with Down, accepts with Enter, does not submit row
+        app.screen.query_one("#td-col-name", Input).value = "slug"
+        type_inp = app.screen.query_one("#td-col-type", Input)
+        type_inp.focus()
+        await pilot.press("down")
+        await pilot.pause(0.1)
+        popup = app.screen.query_one(".td-type-autocomplete", OptionList)
+        assert popup.display is True
+        await pilot.press("down")  # TEXT (after INTEGER)
+        await pilot.press("enter")
+        await pilot.pause(0.1)
+        assert popup.display is False
+        assert type_inp.value == "TEXT"
+        assert app.screen.query_one("#td-cols-table", DataTable).row_count == 1
+
+        # Unique flag + Enter adds second column
+        app.screen.query_one("#td-col-unique", Checkbox).value = True
+        await pilot.press("enter")
+        await pilot.pause(0.1)
+        assert app.screen.query_one("#td-cols-table", DataTable).row_count == 2
+
+        # Inline edit second column via Edit Col
+        cols_tbl = app.screen.query_one("#td-cols-table", DataTable)
+        cols_tbl.move_cursor(row=1, animate=False)
+        await pilot.pause(0.05)
+        await pilot.click("#btn-td-edit-col")
+        await pilot.pause(0.1)
+        assert str(app.screen.query_one("#btn-td-add-col", Button).label) == "Update Col"
+        app.screen.query_one("#td-col-name", Input).value = "event_key"
+        await pilot.click("#btn-td-add-col")
+        await pilot.pause(0.1)
+        assert str(cols_tbl.get_cell_at((1, 1))) == "event_key"
+        assert "UQ" in str(cols_tbl.get_cell_at((1, 5)))
+
+        # Reorder column Up and back Down
+        cols_tbl.move_cursor(row=1, animate=False)
+        await pilot.click("#btn-td-col-up")
+        await pilot.pause(0.1)
+        assert str(cols_tbl.get_cell_at((0, 1))) == "event_key"
+        await pilot.click("#btn-td-col-down")
+        await pilot.pause(0.1)
+        assert str(cols_tbl.get_cell_at((0, 1))) == "id"
+
+        preview = app.screen.query_one("#td-sql-preview", TextArea).text
+        assert '"id" INTEGER PRIMARY KEY AUTOINCREMENT' in preview
+        assert '"event_key" TEXT UNIQUE' in preview
+
+        # Open in SQL Tab dismisses modal and opens QueryTabPane with preview SQL
+        await pilot.click("#btn-td-open-sql")
+        await pilot.pause(0.25)
+        assert not isinstance(app.screen, TableDesignerModal)
+        tabs = app.query_one("#workspace-tabs", TabbedContent)
+        q_pane = tabs.get_pane(tabs.active)
+        assert isinstance(q_pane, QueryTabPane)
+        assert 'CREATE TABLE "main"."logs"' in q_pane.current_sql()
+
+
+async def test_sessions_modal_filter_hide_idle_and_auto_refresh(tmp_path: Path) -> None:
+    app, _ = make_demo_app(tmp_path)
+    load_count = 0
+
+    def _list_sessions() -> list[SessionInfo]:
+        nonlocal load_count
+        load_count += 1
+        return [
+            SessionInfo(1, "alice", "app", "active", "00:00:05", "SELECT * FROM orders"),
+            SessionInfo(2, "bob", "analytics", "idle", "00:01:00", "SELECT 1"),
+            SessionInfo(3, "alice", "billing", "active", "00:00:02", "UPDATE invoices SET x=1"),
+        ]
+
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause(0.2)
+        pg_profile = ConnectionProfile(name="pg", dialect="postgresql", database="app")
+        app.push_screen(
+            SessionsModal(
+                profile=pg_profile,
+                load_sessions=_list_sessions,
+                cancel_session=lambda pid, terminate: f"ok {pid}",
+            )
+        )
+        await pilot.pause(0.2)
+        tbl = app.screen.query_one("#sessions-table", DataTable)
+        assert tbl.row_count == 3
+
+        # Hide idle filters out bob
+        app.screen.query_one("#sessions-hide-idle", Checkbox).value = True
+        await pilot.pause(0.1)
+        assert tbl.row_count == 2
+
+        # Text filter narrows to billing; Escape in filter returns focus to table without closing
+        await pilot.press("slash")
+        flt = app.screen.query_one("#sessions-filter", Input)
+        assert app.focused is flt
+        flt.value = "billing"
+        await pilot.pause(0.1)
+        assert tbl.row_count == 1
+        assert "1/3 sessions" in str(app.screen.query_one("#sessions-meta", Static).render())
+        await pilot.press("escape")
+        await pilot.pause(0.1)
+        assert isinstance(app.screen, SessionsModal)
+        assert app.focused is tbl
+
+        # Auto-refresh cycles Off -> 2s -> 5s -> Off
+        auto_btn = app.screen.query_one("#btn-sessions-auto", Button)
+        assert str(auto_btn.label) == "Auto: Off"
+        await pilot.press("a")
+        await pilot.pause(0.05)
+        assert str(auto_btn.label) == "Auto: 2s"
+        await pilot.press("a")
+        await pilot.pause(0.05)
+        assert str(auto_btn.label) == "Auto: 5s"
+        await pilot.press("a")
+        await pilot.pause(0.05)
+        assert str(auto_btn.label) == "Auto: Off"
+
+        # Typing shortcut letters inside #sessions-filter must not trigger bindings
+        await pilot.press("slash")
+        flt.value = ""
+        load_before = load_count
+        await pilot.press("r", "c", "k", "v", "a")
+        await pilot.pause(0.1)
+        assert isinstance(app.screen, SessionsModal)
+        assert flt.value == "rckva"
+        assert load_count == load_before
+        assert str(auto_btn.label) == "Auto: Off"
+
+        # Error status clears when a subsequent refresh succeeds
+        app.screen._set_status("Transient DB error", "error")
+        await pilot.click("#btn-sessions-refresh")
+        await pilot.pause(0.15)
+        status = app.screen.query_one("#sessions-status", Static)
+        assert not status.has_class("error")
+        assert str(status.render()) == ""
+
+        # Auto-refresh tick skips reloading while a child modal is on top
+        load_before = load_count
+        app.push_screen(ConfirmSqlModal("Hold", "SELECT 1;"))
+        await pilot.pause(0.1)
+        assert isinstance(app.screen, ConfirmSqlModal)
+        modal_sess = app.screen_stack[-2]
+        assert isinstance(modal_sess, SessionsModal)
+        modal_sess._on_auto_refresh_tick()
+        await pilot.pause(0.1)
+        assert load_count == load_before
+
+
+async def test_table_designer_pg_ai_non_pk_and_alter_stale_cancel(tmp_path: Path) -> None:
+    app, _ = make_demo_app(tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause(0.2)
+
+        # Create mode (PostgreSQL): editing AI=True, PK=False keeps PK unchecked
+        modal = TableDesignerModal(mode="create", dialect="postgresql", schema="public")
+        modal._state.add_column(
+            "seq_no", "BIGINT", nullable=False, is_primary_key=False, auto_increment=True
+        )
+        app.push_screen(modal)
+        await pilot.pause(0.15)
+        tbl = modal.query_one("#td-cols-table", DataTable)
+        tbl.move_cursor(row=0, animate=False)
+        await pilot.click("#btn-td-edit-col")
+        await pilot.pause(0.15)
+        assert modal.query_one("#td-col-autoinc", Checkbox).value is True
+        assert modal.query_one("#td-col-pk", Checkbox).value is False
+        app.pop_screen()
+
+        # Alter mode: deleting a pending index cancels active pending-column edit
+        alt = TableDesignerModal(
+            mode="alter",
+            dialect="postgresql",
+            schema="public",
+            table="items",
+            columns=[ColumnInfo("id", "integer", False, None, True)],
+        )
+        app.push_screen(alt)
+        await pilot.pause(0.15)
+        alt._state.add_index("idx_id", "id")
+        alt._state.add_column("extra", "text")
+        alt._refresh_all()
+        await pilot.pause(0.1)
+
+        alt_cols = alt.query_one("#td-cols-table", DataTable)
+        alt_cols.move_cursor(row=1, animate=False)
+        await pilot.click("#btn-td-edit-col")
+        await pilot.pause(0.1)
+        assert alt._editing_col is not None
+
+        await pilot.click("#--content-tab-td-tab-indexes")
+        await pilot.pause(0.1)
+        alt.query_one("#td-idx-table", DataTable).move_cursor(row=0, animate=False)
+        await pilot.click("#btn-td-del-idx")
+        await pilot.pause(0.1)
+        assert alt._editing_col is None
