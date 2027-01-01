@@ -582,13 +582,13 @@ class Sidebar(Widget):
     def action_quick_jump(self) -> None:
         self.post_message(self.QuickJumpRequested())
 
-    def action_open_actions(self) -> None:
+    def highlighted_target(self) -> SidebarTarget | None:
         tree = self.query_one("#schema-tree", Tree)
         node = tree.cursor_node
         if node is None or node.data is None or node.data.kind == "group":
-            return
+            return None
         data = node.data
-        target = SidebarTarget(
+        return SidebarTarget(
             kind=data.kind,
             connection_id=data.connection_id,
             database=data.database,
@@ -598,7 +598,11 @@ class Sidebar(Widget):
             ext_object=data.ext_object,
             connected=data.connected,
         )
-        self.post_message(self.ObjectActionsRequested(target))
+
+    def action_open_actions(self) -> None:
+        target = self.highlighted_target()
+        if target is not None:
+            self.post_message(self.ObjectActionsRequested(target))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "btn-sidebar-conn":

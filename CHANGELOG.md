@@ -5,6 +5,20 @@ This project follows ZeroVer (`0.<minor>.<patch>`): the major version remains `0
 
 ## [Unreleased]
 
+### Added
+
+- Reusable filesystem path autocomplete (`PathInput` with `Tab`/`Shift+Tab` cycling) and `DirectoryTree` file browser (`FileBrowserModal` with ASCII icons, `Up`/`Home`, hidden-file toggle, and `open`/`save` modes) across `FilePathModal`, `ExportModal`, `RunScriptModal`, `CsvImportModal`, and `ConnectionModal` (SQLite path and SSH identity file).
+- Context-aware Command Palette (`Ctrl+P`, replacing Textual's default palette) backed by `src/carinasql/ui/commands.py`, executing underlying non-input-guarded pane methods and filtering actions by active tab, transaction/staged state, and `read_only` mode.
+- Persisted `recent_connection_ids` (MRU, capped at 8, backward-compatible) in `WorkspaceStore` and clickable `Recent Connections` on the Welcome tab.
+- Table Designer `SchemaCatalog` pickers for index columns (including comma-separated composite indexes) and foreign-key `column`, `ref_table` (including cross-schema and self-reference), and `ref_column`.
+- `ALTER COLUMN` / `MODIFY COLUMN` DDL builder (`build_alter_column_statements()`), PostgreSQL `pg_catalog.pg_attribute` metadata introspection (`format_type`, `attidentity`, `attgenerated`), MySQL `EXTRA` and default literal normalization, existing column editing in `TableDesignerModal` (PostgreSQL/MySQL), and `initial_tab` support.
+- Action bars and context shortcuts (`a` to open Alter Table on the active metadata tab, `d` to drop the selected index on `Indexes`) on `TableTabPane` `Columns`, `Indexes`, and `Foreign Keys` sub-tabs.
+
+### Changed
+
+- Moved `Identity File` onto its own full-width row inside `ConnectionModal` SSH fields to fit the `Browse...` button without truncating the input.
+- Reloaded metadata only when dropping an index from `TableTabPane` so unsaved staged edits on `Data` are preserved.
+
 ## [0.2.0] - 2026-12-29
 
 ### Added

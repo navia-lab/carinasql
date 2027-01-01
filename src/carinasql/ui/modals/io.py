@@ -32,6 +32,7 @@ from carinasql.sql_utils import build_batch_insert_statement, qualify_table
 from carinasql.ui.helpers import ExportFormat, format_cell
 from carinasql.ui.modals.base import BaseModal, sanitize_filename_stem, validate_file_path
 from carinasql.ui.modals.common import ConfirmSqlModal
+from carinasql.ui.modals.files import FileBrowserModal, PathInput
 
 _CSV_MAX_COLUMNS = 500
 
@@ -107,10 +108,12 @@ class ExportModal(BaseModal[ExportConfig | None]):
             yield Input(value=self._default_table, id="export-table-input")
         yield Label("File path", classes="modal-label")
         safe_stem = sanitize_filename_stem(self._default_stem)
-        yield Input(
-            value=str(Path.cwd() / f"{safe_stem}.csv"),
-            id="export-path-input",
-        )
+        with Horizontal(classes="path-input-row"):
+            yield PathInput(
+                value=str(Path.cwd() / f"{safe_stem}.csv"),
+                id="export-path-input",
+            )
+            yield Button("Browse...", id="btn-export-browse", classes="btn-browse")
         yield Static("", id="export-status", classes="modal-status")
 
     def compose_buttons(self) -> ComposeResult:
@@ -186,9 +189,34 @@ class ExportModal(BaseModal[ExportConfig | None]):
         if event.input.id in ("export-path-input", "export-table-input"):
             self._submit()
 
+    def _open_browser(self) -> None:
+        raw = self.query_one("#export-path-input", Input).value.strip()
+        fmt = str(self.query_one("#export-format", Select).value)
+        safe_stem = sanitize_filename_stem(self._default_stem)
+        default_name = Path(raw).name if raw else f"{safe_stem}.{fmt}"
+
+        def _on_picked(picked: Path | None) -> None:
+            if picked is not None and self.is_mounted:
+                inp = self.query_one("#export-path-input", Input)
+                inp.value = str(picked)
+                self.set_status("#export-status", "")
+                inp.focus()
+
+        self.app.push_screen(
+            FileBrowserModal(
+                initial_path=raw or (Path.cwd() / default_name),
+                mode="save",
+                title="Choose Export Path",
+                default_filename=default_name,
+            ),
+            _on_picked,
+        )
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "btn-export-cancel":
             self.dismiss(None)
+        elif event.button.id == "btn-export-browse":
+            self._open_browser()
         elif event.button.id == "btn-export-ok":
             self._submit()
 
@@ -213,7 +241,9 @@ class RunScriptModal(BaseModal[RunScriptConfig | None]):
         if self._subtitle:
             yield Static(Text(self._subtitle), classes="modal-meta")
         yield Label("SQL script file", classes="modal-label")
-        yield Input(value=str(self._default_path), id="script-path-input")
+        with Horizontal(classes="path-input-row"):
+            yield PathInput(value=str(self._default_path), id="script-path-input")
+            yield Button("Browse...", id="btn-script-browse", classes="btn-browse")
         yield Label("Transaction mode", classes="modal-label")
         yield Select[str](
             [
@@ -250,9 +280,30 @@ class RunScriptModal(BaseModal[RunScriptConfig | None]):
         if event.input.id == "script-path-input":
             self._submit()
 
+    def _open_browser(self) -> None:
+        raw = self.query_one("#script-path-input", Input).value.strip()
+
+        def _on_picked(picked: Path | None) -> None:
+            if picked is not None and self.is_mounted:
+                inp = self.query_one("#script-path-input", Input)
+                inp.value = str(picked)
+                self.set_status("#script-status", "")
+                inp.focus()
+
+        self.app.push_screen(
+            FileBrowserModal(
+                initial_path=raw or self._default_path,
+                mode="open",
+                title="Select SQL Script",
+            ),
+            _on_picked,
+        )
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "btn-script-cancel":
             self.dismiss(None)
+        elif event.button.id == "btn-script-browse":
+            self._open_browser()
         elif event.button.id == "btn-script-ok":
             self._submit()
 
@@ -290,11 +341,12 @@ class CsvImportModal(BaseModal[ImportResult | None]):
         target = qualify_table(self._schema, self._table, self._driver.dialect)
         yield Static(Text(f"Target: {target} ({self._driver.dialect})"), classes="modal-meta")
         with Horizontal(classes="csv-path-row"):
-            yield Input(
+            yield PathInput(
                 value=str(self._default_path),
                 placeholder="/path/to/data.csv",
                 id="csv-path-input",
             )
+            yield Button("Browse...", id="btn-csv-browse", classes="btn-browse")
             yield Button("Load", id="btn-csv-load")
         with Horizontal(classes="csv-options-row"):
             yield Select[str](
@@ -345,6 +397,7 @@ class CsvImportModal(BaseModal[ImportResult | None]):
     def _set_controls_disabled(self, disabled: bool) -> None:
         for selector in (
             "#csv-path-input",
+            "#btn-csv-browse",
             "#btn-csv-load",
             "#csv-delimiter",
             "#csv-batch-size",
@@ -620,9 +673,30 @@ class CsvImportModal(BaseModal[ImportResult | None]):
         elif event.input.id == "csv-batch-size" and not self.query_one("#btn-csv-ok", Button).disabled:
             self.run_worker(self._run_import(), exclusive=True)
 
+    def _open_browser(self) -> None:
+        if self._importing:
+            return
+        raw = self.query_one("#csv-path-input", Input).value.strip()
+
+        def _on_picked(picked: Path | None) -> None:
+            if picked is not None and self.is_mounted:
+                self.query_one("#csv-path-input", Input).value = str(picked)
+                self.run_worker(self._load_csv_file(), exclusive=True)
+
+        self.app.push_screen(
+            FileBrowserModal(
+                initial_path=raw or self._default_path,
+                mode="open",
+                title="Select CSV File",
+            ),
+            _on_picked,
+        )
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "btn-csv-cancel":
             self.action_cancel()
+        elif event.button.id == "btn-csv-browse":
+            self._open_browser()
         elif event.button.id == "btn-csv-load":
             self.run_worker(self._load_csv_file(), exclusive=True)
         elif event.button.id == "btn-csv-ok":

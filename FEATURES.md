@@ -16,12 +16,13 @@
 - Extended schema object browsing in collapsible non-empty sidebar groups: triggers (SQLite, PostgreSQL, MySQL), functions and procedures (PostgreSQL, MySQL), materialized views and sequences (PostgreSQL), with read-only DDL viewing and open-in-SQL support.
 - Active sessions / processlist viewer (`pg_stat_activity` on PostgreSQL, `SHOW FULL PROCESSLIST` on MySQL) from the connection action menu, with refresh, full query view, and confirmed cancel query / kill session actions (disabled when `read_only` is enabled).
 - Paginated table browsing with column-header sort toggle (`ASC` / `DESC` / none), `WHERE` filter autocomplete, and configurable page size (`50` / `100` / `250` / `500`).
-- Keyboard-driven focus cycling (`F6` / `Ctrl+G`) and resizable sidebar width / query editor split (mouse drag or `Alt+Left`/`Alt+Right`, `Ctrl+Up`/`Ctrl+Down`).
+- Keyboard-driven focus cycling (`F6` / `Ctrl+G`), context-aware command palette (`Ctrl+P`), clickable recent connections on the Welcome tab, and resizable sidebar width / query editor split (mouse drag or `Alt+Left`/`Alt+Right`, `Ctrl+Up`/`Ctrl+Down`).
 
 ## Inline Editing & DDL
 
 - Staged inline cell editing and row deletion (`Ctrl+S` commits atomically in one transaction with SQL preview; `u` reverts), row insertion (`i`), duplicate row (`Ctrl+D`), and foreign-key navigation (`g`).
-- Sidebar object action menu (`a` / `m`): open data/DDL, copy qualified name, generate `SELECT`/`INSERT` templates, table designer (`Create Table...` / `Alter Table...` for columns, indexes, and foreign keys where supported by the dialect with SQL preview), rename/truncate/drop tables and views, and create/drop databases (PostgreSQL and MySQL).
+- Reusable `DirectoryTree` file browser and `Tab`/`Shift+Tab` path autocomplete across file path, export, SQL script, CSV import, and connection (SQLite / SSH identity key) dialogs.
+- Sidebar object action menu (`a` / `m`): open data/DDL, copy qualified name, generate `SELECT`/`INSERT` templates, table designer (`Create Table...` / `Alter Table...` for columns including `ALTER COLUMN`/`MODIFY COLUMN` on PostgreSQL/MySQL, indexes, and foreign keys with `SchemaCatalog` pickers and SQL preview), rename/truncate/drop tables and views, and create/drop databases (PostgreSQL and MySQL). Sub-tab action bars on `Columns`, `Indexes`, and `Foreign Keys` provide direct `+ Add Column`, `Alter Table`, `+ Add Index`, `Drop Index`, and `Follow FK` actions.
 - Full cell value viewer (with JSON pretty-printing) and clipboard copy.
 
 ## SQL Editor & Autocomplete

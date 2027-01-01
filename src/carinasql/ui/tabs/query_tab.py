@@ -895,17 +895,19 @@ class QueryTabPane(TabPane):
             else:
                 btn.remove_class("btn-result-active")
 
+    def step_result_set(self, delta: int) -> None:
+        if len(self._result_sets) > 1:
+            self.select_result_set((self._active_result_index + delta) % len(self._result_sets))
+
     def action_prev_result_set(self) -> None:
         if isinstance(self.app.focused, (TextArea, Input)):
             return
-        if len(self._result_sets) > 1:
-            self.select_result_set((self._active_result_index - 1) % len(self._result_sets))
+        self.step_result_set(-1)
 
     def action_next_result_set(self) -> None:
         if isinstance(self.app.focused, (TextArea, Input)):
             return
-        if len(self._result_sets) > 1:
-            self.select_result_set((self._active_result_index + 1) % len(self._result_sets))
+        self.step_result_set(1)
 
     async def execute_current_query(
         self,
@@ -1072,19 +1074,25 @@ class QueryTabPane(TabPane):
             self.query_one(".query-grid", DataTable), self.columns, self.raw_rows
         )
 
-    def action_view_cell(self) -> None:
-        if isinstance(self.app.focused, (TextArea, Input)):
-            return
+    def open_view_selected_cell(self) -> None:
         cell = self._selected_cell()
         if cell is not None:
             self.app.push_screen(CellDetailModal(cell[0], cell[1]))
 
-    def action_copy_cell(self) -> None:
-        if isinstance(self.app.focused, (TextArea, Input)):
-            return
+    def copy_selected_cell(self) -> None:
         cell = self._selected_cell()
         if cell is not None:
             copy_cell_value(self, cell[1])
+
+    def action_view_cell(self) -> None:
+        if isinstance(self.app.focused, (TextArea, Input)):
+            return
+        self.open_view_selected_cell()
+
+    def action_copy_cell(self) -> None:
+        if isinstance(self.app.focused, (TextArea, Input)):
+            return
+        self.copy_selected_cell()
 
     def action_open_sql_file(self) -> None:
         default_path = self._file_path or (Path.cwd() / "query.sql")

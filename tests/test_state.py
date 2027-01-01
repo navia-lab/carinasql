@@ -113,3 +113,22 @@ def test_history_store_metadata_and_legacy_strings(tmp_path: Path) -> None:
         HistoryEntry(sql="SELECT 1", executed_at="2026-12-28 23:00:00", database="shop"),
     ]
     assert store.list_for("c1") == ["SELECT 0", "SELECT 1"]
+
+
+def test_workspace_store_recent_connections_dedupe_cap_and_legacy(tmp_path: Path) -> None:
+    from carinasql.state import MAX_RECENT_CONNECTIONS
+
+    ws_path = tmp_path / "workspace.json"
+    store = WorkspaceStore(ws_path)
+    raw_ids = [f"c{i}" for i in range(MAX_RECENT_CONNECTIONS + 3)]
+    raw_ids.insert(2, "c0")  # duplicate should be removed
+    store.save(WorkspaceState(recent_connection_ids=raw_ids))
+    loaded = store.load()
+    assert loaded.recent_connection_ids == [f"c{i}" for i in range(MAX_RECENT_CONNECTIONS)]
+
+    # Invalid entries are skipped safely
+    ws_path.write_text(
+        '{"active_index": 0, "tabs": [], "recent_connection_ids": ["a", "", 123, "b", "a"]}',
+        encoding="utf-8",
+    )
+    assert store.load().recent_connection_ids == ["a", "b"]

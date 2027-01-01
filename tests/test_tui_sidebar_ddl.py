@@ -1240,3 +1240,142 @@ async def test_table_designer_pg_ai_non_pk_and_alter_stale_cancel(tmp_path: Path
         await pilot.click("#btn-td-del-idx")
         await pilot.pause(0.1)
         assert alt._editing_col is None
+
+
+async def test_table_designer_catalog_pickers_and_existing_column_edit(tmp_path: Path) -> None:
+    from carinasql.sql_complete import SchemaCatalog
+
+    app, _ = make_demo_app(tmp_path)
+    catalog = SchemaCatalog(
+        tables={
+            "customers": ["id", "email"],
+            "orders": ["id", "customer_id", "status"],
+        },
+        views={},
+        schemas=["public", "billing"],
+        schema_tables={
+            "public": {
+                "customers": ["id", "email"],
+                "orders": ["id", "customer_id", "status"],
+            },
+            "billing": {"invoices": ["invoice_id", "total"]},
+        },
+    )
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause(0.2)
+        modal = TableDesignerModal(
+            mode="alter",
+            dialect="postgresql",
+            schema="public",
+            table="orders",
+            columns=[
+                ColumnInfo("id", "bigint", False, None, True, auto_increment=True, extra="identity"),
+                ColumnInfo("customer_id", "bigint", False, None, False),
+                ColumnInfo("status", "character varying(32)", True, None, False),
+            ],
+            catalog=catalog,
+            initial_tab="indexes",
+        )
+        app.push_screen(modal)
+        await pilot.pause(0.2)
+
+        # initial_tab focuses #td-idx-name; comma_list picker completes composite index columns
+        assert app.focused is modal.query_one("#td-idx-name", Input)
+        idx_cols = modal.query_one("#td-idx-cols", Input)
+        idx_cols.value = "customer_id, "
+        idx_cols.cursor_position = len(idx_cols.value)
+        idx_cols.focus()
+        await pilot.press("down")
+        await pilot.pause(0.1)
+        popup = modal.query_one(".td-type-autocomplete", OptionList)
+        assert popup.display is True
+        # customer_id is already used, so it should be excluded from suggestions
+        labels = [str(popup.get_option_at_index(i).prompt) for i in range(popup.option_count)]
+        assert all("customer_id" not in lbl for lbl in labels)
+        await pilot.press("enter")
+        await pilot.pause(0.1)
+        assert idx_cols.value.startswith("customer_id, ")
+
+        # FK ref_table suggests same-schema unqualified, cross-schema qualified, and self-reference
+        await pilot.click("#--content-tab-td-tab-fks")
+        await pilot.pause(0.1)
+        ref_tbl = modal.query_one("#td-fk-ref-table", Input)
+        ref_tbl.focus()
+        await pilot.press("down")
+        await pilot.pause(0.1)
+        tbl_labels = [str(popup.get_option_at_index(i).prompt) for i in range(popup.option_count)]
+        assert any("customers" in lbl for lbl in tbl_labels)
+        assert any("billing.invoices" in lbl for lbl in tbl_labels)
+        assert any("orders" in lbl for lbl in tbl_labels)
+        await pilot.press("escape")
+        ref_tbl.value = "customers"
+        ref_col = modal.query_one("#td-fk-ref-col", Input)
+        ref_col.focus()
+        await pilot.press("down")
+        await pilot.pause(0.1)
+        # 'id' is prioritized first
+        first_opt = str(popup.get_option_at_index(0).prompt)
+        assert first_opt.startswith("id ")
+        await pilot.press("escape")
+
+        # Editing existing column on PostgreSQL disables UQ and generates ALTER COLUMN
+        await pilot.click("#--content-tab-td-tab-columns")
+        await pilot.pause(0.1)
+        cols_tbl = modal.query_one("#td-cols-table", DataTable)
+        cols_tbl.move_cursor(row=2, animate=False)  # status
+        await pilot.click("#btn-td-edit-col")
+        await pilot.pause(0.1)
+        assert modal.query_one("#td-col-unique", Checkbox).disabled is True
+        modal.query_one("#td-col-type", Input).value = "varchar(64)"
+        modal.query_one("#td-col-nullable", Checkbox).value = False
+        await pilot.click("#btn-td-add-col")
+        await pilot.pause(0.1)
+        preview = modal.query_one("#td-sql-preview", TextArea).text
+        assert 'ALTER COLUMN "status" TYPE varchar(64)' in preview
+        assert 'ALTER COLUMN "status" SET NOT NULL' in preview
+        assert modal.query_one("#td-col-unique", Checkbox).disabled is False
+
+
+async def test_table_tab_subtab_shortcuts_and_drop_index_keeps_staged(tmp_path: Path) -> None:
+    app, _ = make_demo_app(tmp_path)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause(0.2)
+        conn_id = next(iter(app.drivers.keys()))
+        drv = app.drivers[conn_id]
+        drv.execute_ddl('CREATE INDEX "idx_orders_status" ON "orders" ("status")')
+
+        await app.open_table_tab(conn_id, "main", "orders", "table")
+        await pilot.pause(0.3)
+        pane = app.query_one(TableTabPane)
+
+        # Stage a cell edit on Data sub-tab
+        pane._staged_updates[(0, "status")] = "shipped"
+        assert pane.has_staged_changes()
+
+        # Switch to Columns sub-tab and press 'a' -> opens TableDesignerModal on Columns
+        pane.select_subtab(1)
+        await pilot.pause(0.15)
+        await pilot.press("a")
+        await pilot.pause(0.2)
+        assert isinstance(app.screen, TableDesignerModal)
+        assert app.screen.query_one("#td-tabs", TabbedContent).active == "td-tab-columns"
+        await pilot.press("escape")
+        await pilot.pause(0.1)
+
+        # Switch to Indexes sub-tab, select idx_orders_status, press 'd' -> drops index
+        pane.select_subtab(2)
+        await pilot.pause(0.15)
+        idx_names = [ix.name for ix in pane.indexes_meta]
+        target_row = idx_names.index("idx_orders_status")
+        pane.query_one(".idx-grid", DataTable).move_cursor(row=target_row, animate=False)
+        await pilot.pause(0.05)
+        await pilot.press("d")
+        await pilot.pause(0.15)
+        assert isinstance(app.screen, ConfirmSqlModal)
+        await pilot.click("#btn-confirm-ok")
+        await pilot.pause(0.25)
+
+        assert all(ix.name != "idx_orders_status" for ix in pane.indexes_meta)
+        # Dropping index reloaded metadata only, preserving staged edit on Data sub-tab
+        assert pane.has_staged_changes()
+        assert pane._staged_updates[(0, "status")] == "shipped"

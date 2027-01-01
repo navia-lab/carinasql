@@ -61,6 +61,8 @@ class ColumnInfo:
     nullable: bool
     default: str | None
     is_primary_key: bool
+    auto_increment: bool = False
+    extra: str = ""
 
 
 @dataclass(slots=True)

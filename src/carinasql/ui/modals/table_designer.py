@@ -26,7 +26,7 @@ from textual.widgets import (
 )
 
 from carinasql.db import ColumnInfo, ForeignKeyInfo, IndexInfo
-from carinasql.sql_complete import CompletionItem
+from carinasql.sql_complete import CompletionItem, SchemaCatalog
 from carinasql.sql_ddl import (
     DIALECT_TYPE_PRESETS,
     ColumnDef,
@@ -34,6 +34,7 @@ from carinasql.sql_ddl import (
     IndexDef,
     build_add_column_statement,
     build_add_foreign_key_statement,
+    build_alter_column_statements,
     build_create_index_statement,
     build_create_table_statements,
     build_drop_column_statement,
@@ -54,6 +55,12 @@ _TYPE_PLACEHOLDERS: dict[str, str] = {
     "sqlite": "INTEGER / TEXT",
 }
 _TYPE_NAV_HIDE_KEYS = frozenset({"left", "right", "home", "end"})
+_TAB_ID_MAP: dict[str, str] = {
+    "columns": "td-tab-columns",
+    "indexes": "td-tab-indexes",
+    "fks": "td-tab-fks",
+}
+SuggestKind = Literal["type", "idx_cols", "fk_col", "fk_ref_table", "fk_ref_col"]
 
 
 def _fk_action_options(default_label: str) -> list[tuple[str, str]]:
@@ -71,37 +78,63 @@ def _format_col_flags(col: ColumnDef) -> str:
     return ", ".join(flags)
 
 
-def _match_type_presets(dialect: str, query: str, *, explicit: bool) -> list[CompletionItem]:
-    presets = DIALECT_TYPE_PRESETS.get(dialect, ())
+def _match_candidates(
+    options: list[str],
+    query: str,
+    *,
+    kind: str,
+    explicit: bool,
+) -> list[CompletionItem]:
     needle = query.strip().lower()
     if not needle:
-        return [CompletionItem(label=p, kind="type") for p in presets] if explicit else []
-    prefix = [p for p in presets if p.lower().startswith(needle)]
-    substring = [p for p in presets if not p.lower().startswith(needle) and needle in p.lower()]
+        return [CompletionItem(label=p, kind=kind) for p in options] if explicit else []
+    prefix = [p for p in options if p.lower().startswith(needle)]
+    substring = [p for p in options if not p.lower().startswith(needle) and needle in p.lower()]
     matches = prefix + substring
     if len(matches) == 1 and matches[0].lower() == needle and not explicit:
         return []
-    return [CompletionItem(label=p, kind="type") for p in matches]
+    return [CompletionItem(label=p, kind=kind) for p in matches]
 
 
-class TypePresetInput(Input):
-    """Compact data type input with dialect-aware preset autocomplete."""
+def _match_type_presets(dialect: str, query: str, *, explicit: bool) -> list[CompletionItem]:
+    presets = list(DIALECT_TYPE_PRESETS.get(dialect, ()))
+    return _match_candidates(presets, query, kind="type", explicit=explicit)
+
+
+def _comma_token_bounds(text: str, cursor_pos: int) -> tuple[int, int, str]:
+    pos = max(0, min(cursor_pos, len(text)))
+    left = text.rfind(",", 0, pos)
+    raw_start = 0 if left == -1 else left + 1
+    right = text.find(",", pos)
+    end = len(text) if right == -1 else right
+    segment = text[raw_start:end]
+    leading_ws = len(segment) - len(segment.lstrip())
+    start = raw_start + leading_ws
+    return start, end, text[start:pos].strip()
+
+
+class _DesignerSuggestInput(Input):
+    """Compact input with popup autocomplete for types, columns, and catalog tables."""
 
     def __init__(
         self,
         *,
         modal: TableDesignerModal,
+        field_kind: SuggestKind,
+        replace_mode: Literal["whole", "comma_list"] = "whole",
         placeholder: str = "",
         id: str | None = None,
         classes: str = "",
     ) -> None:
         super().__init__(placeholder=placeholder, id=id, classes=classes)
         self._modal = modal
+        self.field_kind: SuggestKind = field_kind
+        self.replace_mode: Literal["whole", "comma_list"] = replace_mode
 
     def check_consume_key(self, key: str, character: str | None = None) -> bool:
         if key in ("ctrl+space", "ctrl+@", "down"):
             return True
-        if self._modal.type_preset_active() and key in (
+        if self._modal.suggest_active_for(self) and key in (
             "tab",
             "shift+tab",
             "up",
@@ -116,45 +149,45 @@ class TypePresetInput(Input):
         if key in ("ctrl+space", "ctrl+@"):
             event.stop()
             event.prevent_default()
-            self._modal.trigger_type_presets(explicit=True)
+            self._modal.trigger_suggest(self, explicit=True)
             return
 
-        if self._modal.type_preset_active():
+        if self._modal.suggest_active_for(self):
             if key in ("down", "tab"):
                 event.stop()
                 event.prevent_default()
-                self._modal.move_type_preset(1)
+                self._modal.move_suggest(1)
                 return
             if key in ("up", "shift+tab"):
                 event.stop()
                 event.prevent_default()
-                self._modal.move_type_preset(-1)
+                self._modal.move_suggest(-1)
                 return
             if key == "enter":
                 event.stop()
                 event.prevent_default()
-                self._modal.accept_type_preset()
+                self._modal.accept_suggest()
                 return
             if key == "escape":
                 event.stop()
                 event.prevent_default()
-                self._modal.hide_type_presets()
+                self._modal.hide_suggest()
                 return
         elif key == "down":
             event.stop()
             event.prevent_default()
-            self._modal.trigger_type_presets(explicit=True)
+            self._modal.trigger_suggest(self, explicit=True)
             return
 
         await super()._on_key(event)
 
         if event.is_printable or key in ("backspace", "delete"):
-            self._modal.trigger_type_presets(explicit=False)
+            self._modal.trigger_suggest(self, explicit=False)
         elif key in _TYPE_NAV_HIDE_KEYS:
-            self._modal.hide_type_presets()
+            self._modal.hide_suggest()
 
     def on_blur(self, _: events.Blur) -> None:
-        self._modal.hide_type_presets()
+        self._modal.hide_suggest()
 
 
 @dataclass(slots=True)
@@ -203,6 +236,8 @@ class TableDesignState:
                     nullable=c.nullable,
                     default="" if c.default is None else c.default,
                     is_primary_key=c.is_primary_key,
+                    auto_increment=c.auto_increment,
+                    extra=c.extra,
                 ),
                 None,
             )
@@ -271,6 +306,7 @@ class TableDesignState:
                                 is_primary_key=cdef.is_primary_key,
                                 auto_increment=cdef.auto_increment,
                                 unique=cdef.unique,
+                                extra=cdef.extra,
                             ),
                             oidx,
                         )
@@ -286,6 +322,29 @@ class TableDesignState:
                     self.dialect, self.schema, self.table, old_name, new_name
                 )
                 statements.append(sql)
+            elif kind == "alter_col":
+                col_name, old_cdef, new_cdef = payload
+                for i, (st, cdef, oidx) in enumerate(col_rows):
+                    if st != "DROP" and cdef.name == col_name:
+                        col_rows[i] = (
+                            "REN" if st == "REN" else "ALT",
+                            ColumnDef(
+                                name=cdef.name,
+                                data_type=new_cdef.data_type,
+                                nullable=new_cdef.nullable,
+                                default=new_cdef.default,
+                                is_primary_key=cdef.is_primary_key,
+                                auto_increment=cdef.auto_increment,
+                                unique=cdef.unique,
+                                extra=cdef.extra,
+                            ),
+                            oidx,
+                        )
+                        break
+                stmts, _ = build_alter_column_statements(
+                    self.dialect, self.schema, self.table, old_cdef, new_cdef
+                )
+                statements.extend(stmts)
             elif kind == "add_idx":
                 idx_rows.append(("ADD", payload, op_idx))
                 sql, _ = build_create_index_statement(
@@ -329,10 +388,13 @@ class TableDesignState:
         )
 
     def active_column_names(self) -> set[str]:
+        return {name.lower() for name in self.active_column_names_ordered()}
+
+    def active_column_names_ordered(self) -> list[str]:
         if self.mode == "create":
-            return {c.name.lower() for c in self.create_cols}
+            return [c.name for c in self.create_cols]
         proj = self.project_alter()
-        return {cdef.name.lower() for st, cdef, _ in proj.col_rows if st != "DROP"}
+        return [cdef.name for st, cdef, _ in proj.col_rows if st != "DROP"]
 
     def active_index_names(self) -> set[str]:
         if self.mode == "create":
@@ -349,6 +411,7 @@ class TableDesignState:
             if (
                 (k == "rename_col" and p[0].lower() in tracked_names)
                 or (k == "drop_col" and str(p).lower() in tracked_names)
+                or (k == "alter_col" and str(p[0]).lower() in tracked_names)
                 or (k == "add_idx" and any(c.lower() in tracked_names for c in p.columns))
                 or (k == "add_fk" and p.column.lower() in tracked_names)
             ):
@@ -473,28 +536,94 @@ class TableDesignState:
                         fk.column = cdef.name
             return f"Updated column {cdef.name}."
 
-        if status != "ADD" or op_idx is None or not (0 <= op_idx < len(self.alter_ops)):
-            raise ValueError(
-                "Only newly added columns can be edited in-place; use Rename Col for existing columns."
+        if status == "DROP":
+            raise ValueError(f"Cannot edit dropped column {old_name!r}.")
+
+        if status == "ADD":
+            if op_idx is None or not (0 <= op_idx < len(self.alter_ops)):
+                raise ValueError("Selected column is no longer a pending ADD operation.")
+            if self.alter_ops[op_idx][0] != "add_col":
+                raise ValueError("Selected column is no longer a pending ADD operation.")
+            if self._has_dependent_alter_ops(op_idx, old_name):
+                raise ValueError(
+                    f"Column {old_name!r} has later queued ops; use Reset to clear."
+                )
+            cdef = self._build_validated_column(
+                name,
+                dtype,
+                nullable=nullable,
+                default=default,
+                is_primary_key=False,
+                auto_increment=False,
+                unique=unique,
+                exclude_name=old_name,
             )
-        if self.alter_ops[op_idx][0] != "add_col":
-            raise ValueError("Selected column is no longer a pending ADD operation.")
-        if self._has_dependent_alter_ops(op_idx, old_name):
-            raise ValueError(
-                f"Column {old_name!r} has later queued ops; use Reset to clear."
-            )
-        cdef = self._build_validated_column(
-            name,
-            dtype,
-            nullable=nullable,
-            default=default,
-            is_primary_key=False,
-            auto_increment=False,
-            unique=unique,
-            exclude_name=old_name,
+            self.alter_ops[op_idx] = ("add_col", cdef)
+            return f"Updated pending column {cdef.name}."
+
+        proj = self.project_alter()
+        curr = next(
+            (cdef for st, cdef, _ in proj.col_rows if st != "DROP" and cdef.name == old_name),
+            None,
         )
-        self.alter_ops[op_idx] = ("add_col", cdef)
-        return f"Updated pending column {cdef.name}."
+        if curr is None:
+            raise ValueError(f"Column {old_name!r} was not found.")
+        cleaned_name = name.strip()
+        cleaned_type = dtype.strip()
+        cleaned_default = default.strip()
+        if not cleaned_name or not cleaned_type:
+            raise ValueError("Column name and data type are required.")
+        if curr.is_primary_key and nullable:
+            raise ValueError(f"Primary key column {old_name!r} cannot be nullable.")
+        name_changed = cleaned_name != old_name
+        if name_changed and cleaned_name.lower() != old_name.lower() and cleaned_name.lower() in self.active_column_names():
+            raise ValueError(f"Column {cleaned_name!r} already exists.")
+        props_changed = (
+            cleaned_type != curr.data_type.strip()
+            or nullable != curr.nullable
+            or cleaned_default != curr.default.strip()
+        )
+        if not name_changed and not props_changed:
+            raise ValueError(f"No changes detected for column {old_name!r}.")
+        if self.dialect == "sqlite" and props_changed:
+            raise ValueError(
+                "SQLite does not support ALTER COLUMN; use Rename Col to rename existing columns."
+            )
+
+        old_with_new_name = ColumnDef(
+            name=cleaned_name,
+            data_type=curr.data_type,
+            nullable=curr.nullable,
+            default=curr.default,
+            is_primary_key=curr.is_primary_key,
+            auto_increment=curr.auto_increment,
+            unique=curr.unique,
+            extra=curr.extra,
+        )
+        new_cdef = ColumnDef(
+            name=cleaned_name,
+            data_type=cleaned_type,
+            nullable=nullable,
+            default=cleaned_default,
+            is_primary_key=curr.is_primary_key,
+            auto_increment=curr.auto_increment,
+            unique=curr.unique,
+            extra=curr.extra,
+        )
+        if props_changed:
+            # Validate before mutating alter_ops so invalid alter never leaves a dangling rename.
+            build_alter_column_statements(
+                self.dialect, self.schema, self.table, old_with_new_name, new_cdef
+            )
+        if name_changed:
+            self.rename_column(status, old_name, cleaned_name)
+        if props_changed:
+            self.alter_ops.append(("alter_col", (cleaned_name, old_with_new_name, new_cdef)))
+        if name_changed and props_changed:
+            return f"Queued rename {old_name} -> {cleaned_name} and ALTER COLUMN."
+        if name_changed:
+            return f"Queued rename {old_name} -> {cleaned_name}."
+        return f"Queued ALTER COLUMN {cleaned_name}."
 
     def move_column(self, index: int, delta: int) -> int:
         if self.mode != "create":
@@ -700,6 +829,8 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
         columns: list[ColumnInfo] | None = None,
         indexes: list[IndexInfo] | None = None,
         foreign_keys: list[ForeignKeyInfo] | None = None,
+        catalog: SchemaCatalog | None = None,
+        initial_tab: Literal["columns", "indexes", "fks"] = "columns",
     ) -> None:
         title = (
             f"Create Table ({schema})"
@@ -716,11 +847,14 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
             orig_idxs=list(indexes or []),
             orig_fks=list(foreign_keys or []),
         )
+        self._catalog = catalog
+        self._initial_tab: Literal["columns", "indexes", "fks"] = initial_tab
         self._col_row_meta: list[tuple[str, str, int | None, ColumnDef]] = []
         self._idx_row_meta: list[tuple[str, str, int | None]] = []
         self._fk_row_meta: list[tuple[str, str, int | None]] = []
         self._pending_result: TableDesignResult | None = None
         self._editing_col: tuple[str, str, int | None] | None = None
+        self._active_suggest_input: _DesignerSuggestInput | None = None
         self._type_popup = AutocompletePopup(self, ".td-type-autocomplete")
 
     def compose_body(self) -> ComposeResult:
@@ -744,7 +878,8 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
             yield Static(Text(f"Target: {target} ({dialect})"), classes="modal-meta")
 
         type_placeholder = _TYPE_PLACEHOLDERS.get(dialect, "INTEGER / TEXT")
-        with TabbedContent(id="td-tabs", classes="td-tabs"):
+        initial_pane_id = _TAB_ID_MAP.get(self._initial_tab, "td-tab-columns")
+        with TabbedContent(id="td-tabs", classes="td-tabs", initial=initial_pane_id):
             with TabPane("Columns", id="td-tab-columns"):
                 yield DataTable(id="td-cols-table", cursor_type="row", zebra_stripes=True)
                 with Horizontal(classes="td-form-row"):
@@ -753,8 +888,9 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
                         id="td-col-name",
                         classes="td-compact-input td-w-name",
                     )
-                    yield TypePresetInput(
+                    yield _DesignerSuggestInput(
                         modal=self,
+                        field_kind="type",
                         placeholder=type_placeholder,
                         id="td-col-type",
                         classes="td-compact-input td-w-type",
@@ -793,7 +929,10 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
                         id="td-idx-name",
                         classes="td-compact-input td-w-name",
                     )
-                    yield Input(
+                    yield _DesignerSuggestInput(
+                        modal=self,
+                        field_kind="idx_cols",
+                        replace_mode="comma_list",
                         placeholder="col1, col2",
                         id="td-idx-cols",
                         classes="td-compact-input td-w-cols",
@@ -816,17 +955,23 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
                     )
                 else:
                     with Horizontal(classes="td-form-row"):
-                        yield Input(
+                        yield _DesignerSuggestInput(
+                            modal=self,
+                            field_kind="fk_col",
                             placeholder="column",
                             id="td-fk-col",
                             classes="td-compact-input td-w-fk",
                         )
-                        yield Input(
+                        yield _DesignerSuggestInput(
+                            modal=self,
+                            field_kind="fk_ref_table",
                             placeholder="ref_table",
                             id="td-fk-ref-table",
                             classes="td-compact-input td-w-fk",
                         )
-                        yield Input(
+                        yield _DesignerSuggestInput(
+                            modal=self,
+                            field_kind="fk_ref_col",
                             placeholder="ref_col",
                             id="td-fk-ref-col",
                             classes="td-compact-input td-w-fk",
@@ -895,24 +1040,158 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
         self._refresh_all()
         if self._state.mode == "create":
             self.query_one("#td-table-name", Input).focus()
+        elif self._initial_tab == "indexes":
+            self.query_one("#td-idx-name", Input).focus()
+        elif self._initial_tab == "fks":
+            fk_col = self.query("#td-fk-col")
+            if fk_col:
+                fk_col.first(Input).focus()
+            else:
+                self.query_one("#td-fk-table", DataTable).focus()
         else:
             self.query_one("#td-col-name", Input).focus()
 
     def _set_status(self, message: str, kind: str = "") -> None:
         self.set_status("#td-status", message, kind)
 
+    def _current_table_name(self) -> str:
+        if self._state.mode == "create":
+            return self.query_one("#td-table-name", Input).value.strip()
+        return self._state.table
+
+    def _catalog_table_options(self) -> list[str]:
+        options: list[str] = []
+        seen: set[str] = set()
+        self_schema = self._state.schema
+        curr_table = self._current_table_name()
+
+        def _add(label: str) -> None:
+            low = label.lower()
+            if label and low not in seen:
+                seen.add(low)
+                options.append(label)
+
+        if self._catalog is not None:
+            if self._catalog.schema_tables:
+                # Same-schema tables appear unqualified first, then cross-schema tables.
+                if self_schema in self._catalog.schema_tables:
+                    for tname in sorted(self._catalog.schema_tables[self_schema]):
+                        _add(tname)
+                for sname in sorted(self._catalog.schema_tables):
+                    if sname == self_schema:
+                        continue
+                    for tname in sorted(self._catalog.schema_tables[sname]):
+                        label = tname if self._state.dialect == "sqlite" else f"{sname}.{tname}"
+                        _add(label)
+            else:
+                for tname in sorted(self._catalog.tables):
+                    _add(tname)
+
+        if curr_table:
+            _add(curr_table)
+        return options
+
+    def _catalog_ref_column_options(self, raw_ref_table: str) -> list[str]:
+        ref = raw_ref_table.strip()
+        if not ref:
+            return []
+        curr_table = self._current_table_name()
+        ref_schema = self._state.schema
+        ref_table = ref
+        if self._state.dialect != "sqlite" and "." in ref:
+            parts = ref.split(".", 1)
+            if parts[0].strip() and parts[1].strip():
+                ref_schema, ref_table = parts[0].strip(), parts[1].strip()
+
+        cols: list[str] = []
+        if (
+            curr_table
+            and ref_table.lower() == curr_table.lower()
+            and ref_schema.lower() == self._state.schema.lower()
+        ):
+            cols = self._state.active_column_names_ordered()
+        elif self._catalog is not None:
+            if self._catalog.schema_tables:
+                for sname, tbl_map in self._catalog.schema_tables.items():
+                    if sname.lower() == ref_schema.lower():
+                        for tname, tcols in tbl_map.items():
+                            if tname.lower() == ref_table.lower():
+                                cols = list(tcols)
+                                break
+                        if cols:
+                            break
+            if not cols:
+                for tname, tcols in self._catalog.tables.items():
+                    if tname.lower() == ref_table.lower():
+                        cols = list(tcols)
+                        break
+
+        id_cols = [c for c in cols if c.lower() == "id"]
+        other_cols = [c for c in cols if c.lower() != "id"]
+        return id_cols + other_cols
+
+    def suggest_active_for(self, inp: _DesignerSuggestInput) -> bool:
+        return self._active_suggest_input is inp and self._type_popup.is_active()
+
     def type_preset_active(self) -> bool:
         return self._type_popup.is_active()
 
-    def hide_type_presets(self) -> None:
+    def hide_suggest(self) -> None:
+        self._active_suggest_input = None
         self._type_popup.hide()
 
-    def move_type_preset(self, delta: int) -> None:
+    def hide_type_presets(self) -> None:
+        self.hide_suggest()
+
+    def move_suggest(self, delta: int) -> None:
         self._type_popup.move(delta)
 
-    def trigger_type_presets(self, *, explicit: bool) -> None:
-        inp = self.query_one("#td-col-type", TypePresetInput)
-        items = _match_type_presets(self._state.dialect, inp.value, explicit=explicit)
+    def move_type_preset(self, delta: int) -> None:
+        self.move_suggest(delta)
+
+    def trigger_suggest(self, inp: _DesignerSuggestInput, *, explicit: bool) -> None:
+        self._active_suggest_input = inp
+        kind = inp.field_kind
+        if kind == "type":
+            items = _match_type_presets(self._state.dialect, inp.value, explicit=explicit)
+        elif kind == "idx_cols":
+            _, _, token = _comma_token_bounds(inp.value, inp.cursor_position)
+            all_parts = [p.strip().lower() for p in inp.value.split(",") if p.strip()]
+            token_low = token.lower()
+            used = {p for p in all_parts if p != token_low}
+            available = [
+                c for c in self._state.active_column_names_ordered() if c.lower() not in used
+            ]
+            items = _match_candidates(available, token, kind="column", explicit=explicit)
+        elif kind == "fk_col":
+            items = _match_candidates(
+                self._state.active_column_names_ordered(),
+                inp.value,
+                kind="column",
+                explicit=explicit,
+            )
+        elif kind == "fk_ref_table":
+            items = _match_candidates(
+                self._catalog_table_options(),
+                inp.value,
+                kind="table",
+                explicit=explicit,
+            )
+        elif kind == "fk_ref_col":
+            ref_tbl_inp = self.query("#td-fk-ref-table")
+            raw_ref = ref_tbl_inp.first(Input).value if ref_tbl_inp else ""
+            items = _match_candidates(
+                self._catalog_ref_column_options(raw_ref),
+                inp.value,
+                kind="column",
+                explicit=explicit,
+            )
+        else:
+            items = []
+
+        if not items:
+            self.hide_suggest()
+            return
         container = self.query_one(".modal-dialog", Vertical).content_region
         self._type_popup.show(
             0,
@@ -923,19 +1202,41 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
             flip_above_y=inp.region.y,
         )
 
-    def accept_type_preset(self) -> None:
-        inp = self.query_one("#td-col-type", TypePresetInput)
+    def trigger_type_presets(self, *, explicit: bool) -> None:
+        self.trigger_suggest(self.query_one("#td-col-type", _DesignerSuggestInput), explicit=explicit)
+
+    def accept_suggest(self) -> None:
+        inp = self._active_suggest_input
+        if inp is None:
+            self.hide_suggest()
+            return
 
         def _apply(item: CompletionItem, _replace_start: int) -> None:
-            inp.value = item.label
-            inp.cursor_position = len(item.label)
+            if inp.replace_mode == "comma_list":
+                start, end, _ = _comma_token_bounds(inp.value, inp.cursor_position)
+                prefix = inp.value[:start]
+                suffix = inp.value[end:]
+                new_val = prefix + item.label + suffix
+                inp.value = new_val
+                inp.cursor_position = len(prefix) + len(item.label)
+            else:
+                inp.value = item.label
+                inp.cursor_position = len(item.label)
             inp.focus()
 
         self._type_popup.take_selected(_apply)
+        self._active_suggest_input = None
+
+    def accept_type_preset(self) -> None:
+        self.accept_suggest()
+
+    def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
+        if event.tabbed_content.id == "td-tabs":
+            self.hide_suggest()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         if event.option_list.has_class("td-type-autocomplete"):
-            self.accept_type_preset()
+            self.accept_suggest()
 
     def _refresh_all(self) -> None:
         cols_tbl = self.query_one("#td-cols-table", DataTable)
@@ -1054,15 +1355,22 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
             return
         status, name, op_idx, cdef = self._col_row_meta[row_idx]
         if self._state.mode == "alter":
-            if status != "ADD" or op_idx is None:
-                self._set_status(
-                    "Only newly added columns can be edited in-place; use Rename Col for existing columns.",
-                    "error",
-                )
+            if status == "DROP":
+                self._set_status(f"Cannot edit dropped column {name!r}.", "error")
                 return
-            if self._state._has_dependent_alter_ops(op_idx, name):
+            if status == "ADD":
+                if op_idx is None:
+                    self._set_status("Selected column is no longer a pending ADD operation.", "error")
+                    return
+                if self._state._has_dependent_alter_ops(op_idx, name):
+                    self._set_status(
+                        f"Column {name!r} has later queued ops; use Reset to clear.",
+                        "error",
+                    )
+                    return
+            elif self._state.dialect == "sqlite":
                 self._set_status(
-                    f"Column {name!r} has later queued ops; use Reset to clear.",
+                    "SQLite does not support ALTER COLUMN; use Rename Col for existing columns.",
                     "error",
                 )
                 return
@@ -1074,12 +1382,14 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
             self.query_one("#td-col-nullable", Checkbox).value = cdef.nullable
             uq = self.query("#td-col-unique")
             if uq:
-                uq.first(Checkbox).value = cdef.unique
+                uq_cb = uq.first(Checkbox)
+                uq_cb.value = cdef.unique
+                uq_cb.disabled = self._state.mode == "alter" and status != "ADD"
             if self._state.mode == "create":
                 self.query_one("#td-col-pk", Checkbox).value = cdef.is_primary_key
                 self.query_one("#td-col-autoinc", Checkbox).value = cdef.auto_increment
 
-        self.hide_type_presets()
+        self.hide_suggest()
         self._editing_col = (status, name, op_idx)
         self.query_one("#btn-td-add-col", Button).label = "Update Col"
         self.query_one("#btn-td-cancel-edit", Button).remove_class("hidden")
@@ -1089,6 +1399,9 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
     def _cancel_edit_column(self) -> None:
         self._editing_col = None
         self._clear_col_form()
+        uq = self.query("#td-col-unique")
+        if uq:
+            uq.first(Checkbox).disabled = False
         self.query_one("#btn-td-add-col", Button).label = "+ Add Col"
         self.query_one("#btn-td-cancel-edit", Button).add_class("hidden")
 
@@ -1109,10 +1422,22 @@ class TableDesignerModal(BaseModal[TableDesignResult | None]):
             if self._state.mode == "create"
             else False
         )
-        self.hide_type_presets()
+        self.hide_suggest()
         try:
             if self._editing_col is not None:
                 status, old_name, op_idx = self._editing_col
+                if self._state.mode == "alter" and status != "ADD":
+                    existing = next(
+                        (
+                            cdef
+                            for st, nm, _, cdef in self._col_row_meta
+                            if st == status and nm == old_name
+                        ),
+                        None,
+                    )
+                    if existing is not None:
+                        is_pk = existing.is_primary_key
+                        auto_inc = existing.auto_increment
                 msg = self._state.update_column(
                     status,
                     old_name,

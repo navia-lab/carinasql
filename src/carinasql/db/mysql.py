@@ -40,6 +40,34 @@ def _import_pymysql() -> Any:
     return pymysql
 
 
+_MYSQL_NUMERIC_PREFIXES = (
+    "tinyint",
+    "smallint",
+    "mediumint",
+    "int",
+    "bigint",
+    "decimal",
+    "numeric",
+    "float",
+    "double",
+    "bit",
+    "bool",
+)
+
+
+def _normalize_mysql_default(default: Any, column_type: str, extra: str) -> str | None:
+    if default is None:
+        return None
+    raw = str(default)
+    extra_low = extra.lower()
+    if "default_generated" in extra_low or raw.upper() in ("CURRENT_TIMESTAMP", "CURRENT_TIMESTAMP()"):
+        return raw
+    ctype_low = column_type.strip().lower()
+    if ctype_low.startswith(_MYSQL_NUMERIC_PREFIXES):
+        return raw
+    return "'" + raw.replace("'", "''") + "'"
+
+
 class MySQLDriver(DatabaseDriver):
     dialect = "mysql"
     supports_sessions = True
@@ -311,22 +339,29 @@ class MySQLDriver(DatabaseDriver):
     def get_columns(self, schema: str, table: str) -> list[ColumnInfo]:
         with self._locked_read() as cur:
             cur.execute(
-                "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY "
+                "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY, EXTRA "
                 "FROM information_schema.COLUMNS "
                 "WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s "
                 "ORDER BY ORDINAL_POSITION",
                 (schema, table),
             )
-            return [
-                ColumnInfo(
-                    name=str(name),
-                    data_type=str(ctype),
-                    nullable=str(nullable).upper() == "YES",
-                    default=None if default is None else str(default),
-                    is_primary_key=str(col_key).upper() == "PRI",
+            columns: list[ColumnInfo] = []
+            for row in cur.fetchall():
+                name, ctype, nullable, default, col_key, extra = row
+                extra_str = str(extra or "")
+                ctype_str = str(ctype)
+                columns.append(
+                    ColumnInfo(
+                        name=str(name),
+                        data_type=ctype_str,
+                        nullable=str(nullable).upper() == "YES",
+                        default=_normalize_mysql_default(default, ctype_str, extra_str),
+                        is_primary_key=str(col_key).upper() == "PRI",
+                        auto_increment="auto_increment" in extra_str.lower(),
+                        extra=extra_str,
+                    )
                 )
-                for name, ctype, nullable, default, col_key in cur.fetchall()
-            ]
+            return columns
 
     def get_indexes(self, schema: str, table: str) -> list[IndexInfo]:
         qualified = qualify_table(schema, table, self.dialect)

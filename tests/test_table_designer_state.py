@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from carinasql.db import ColumnInfo, IndexInfo
+from carinasql.sql_ddl import ColumnDef
 from carinasql.ui.modals.table_designer import TableDesignState
 
 
@@ -166,8 +167,8 @@ def test_table_design_state_update_move_and_flags() -> None:
     assert alt_res is not None
     assert 'ADD COLUMN "label" TEXT NOT NULL DEFAULT \'\'' in alt_preview
 
-    with pytest.raises(ValueError, match="Only newly added"):
-        alt.update_column("", "id", None, name="item_id", dtype="INTEGER")
+    with pytest.raises(ValueError, match="SQLite does not support ALTER COLUMN"):
+        alt.update_column("", "id", None, name="item_id", dtype="TEXT", nullable=False)
 
     alt.add_index("idx_label", "label")
     with pytest.raises(ValueError, match="later queued ops"):
@@ -199,3 +200,74 @@ def test_table_design_state_update_move_and_flags() -> None:
     stale.add_index("idx_id", "id")
     with pytest.raises(ValueError, match="no longer a pending ADD"):
         stale.update_column("ADD", "ghost", 0, name="ghost2", dtype="TEXT")
+
+
+def test_table_design_state_alter_column_and_ordered_columns() -> None:
+    st = TableDesignState(
+        mode="alter",
+        dialect="postgresql",
+        schema="public",
+        table="users",
+        orig_cols=[
+            ColumnInfo("id", "bigint", False, None, True, auto_increment=True, extra="identity"),
+            ColumnInfo("email", "character varying(100)", True, None, False),
+        ],
+    )
+    assert st.active_column_names_ordered() == ["id", "email"]
+
+    # PK cannot be altered to nullable
+    with pytest.raises(ValueError, match="Primary key column"):
+        st.update_column("", "id", None, name="id", dtype="bigint", nullable=True)
+
+    # Rename + alter existing column queues rename_col before alter_col
+    msg = st.update_column(
+        "",
+        "email",
+        None,
+        name="email_addr",
+        dtype="varchar(255)",
+        nullable=False,
+        default="''",
+    )
+    assert "rename" in msg.lower() and "ALTER COLUMN" in msg
+    res, preview = st.build_result()
+    assert res is not None
+    assert len(res.statements) == 2
+    assert 'RENAME COLUMN "email" TO "email_addr"' in res.statements[0]
+    assert 'ALTER COLUMN "email_addr" TYPE varchar(255)' in res.statements[1]
+    assert "SET NOT NULL" in preview
+    assert res.renamed_columns == {"email": "email_addr"}
+
+    # SQLite rejects property changes on existing columns
+    sq = TableDesignState(
+        mode="alter",
+        dialect="sqlite",
+        schema="main",
+        table="users",
+        orig_cols=[ColumnInfo("name", "TEXT", True, None, False)],
+    )
+    with pytest.raises(ValueError, match="SQLite does not support ALTER COLUMN"):
+        sq.update_column("", "name", None, name="name", dtype="VARCHAR(100)", nullable=False)
+
+    # Dependent alter_col blocks deleting earlier pending ADD column
+    dep = TableDesignState(
+        mode="alter",
+        dialect="postgresql",
+        schema="public",
+        table="users",
+        orig_cols=[ColumnInfo("id", "bigint", False, None, True)],
+    )
+    dep.add_column("bio", "text", nullable=True)
+    dep.update_column("ADD", "bio", 0, name="bio", dtype="varchar(500)", nullable=True)
+    dep.alter_ops.append(
+        (
+            "alter_col",
+            (
+                "bio",
+                ColumnDef("bio", "varchar(500)", True, ""),
+                ColumnDef("bio", "text", True, ""),
+            ),
+        )
+    )
+    with pytest.raises(ValueError, match="later queued ops"):
+        dep.delete_column("ADD", "bio", 0)

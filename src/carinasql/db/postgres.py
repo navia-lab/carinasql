@@ -349,22 +349,44 @@ class PostgresDriver(DatabaseDriver):
             pk_cols = {str(r[0]) for r in cur.fetchall()}
 
             cur.execute(
-                "SELECT column_name, data_type, is_nullable, column_default "
-                "FROM information_schema.columns "
-                "WHERE table_schema = %s AND table_name = %s "
-                "ORDER BY ordinal_position",
+                "SELECT a.attname, "
+                "pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type, "
+                "NOT a.attnotnull AS is_nullable, "
+                "pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS column_default, "
+                "a.attidentity, "
+                "a.attgenerated "
+                "FROM pg_catalog.pg_attribute a "
+                "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
+                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                "LEFT JOIN pg_catalog.pg_attrdef d "
+                "ON d.adrelid = a.attrelid AND d.adnum = a.attnum "
+                "WHERE n.nspname = %s AND c.relname = %s "
+                "AND a.attnum > 0 AND NOT a.attisdropped "
+                "ORDER BY a.attnum",
                 (schema, table),
             )
-            return [
-                ColumnInfo(
-                    name=str(name),
-                    data_type=str(dtype),
-                    nullable=str(nullable).upper() == "YES",
-                    default=None if default is None else str(default),
-                    is_primary_key=str(name) in pk_cols,
+            columns: list[ColumnInfo] = []
+            for row in cur.fetchall():
+                name, dtype, is_nullable, default, attidentity, attgenerated = row
+                ident_flag = str(attidentity or "").strip().lower()
+                gen_flag = str(attgenerated or "").strip().lower()
+                if isinstance(is_nullable, bool):
+                    nullable = is_nullable
+                else:
+                    nullable = str(is_nullable).upper() == "YES"
+                extra = "identity" if ident_flag in ("a", "d") else ("generated" if gen_flag else "")
+                columns.append(
+                    ColumnInfo(
+                        name=str(name),
+                        data_type=str(dtype),
+                        nullable=nullable,
+                        default=None if default is None else str(default),
+                        is_primary_key=str(name) in pk_cols,
+                        auto_increment=ident_flag in ("a", "d"),
+                        extra=extra,
+                    )
                 )
-                for name, dtype, nullable, default in cur.fetchall()
-            ]
+            return columns
 
     def get_indexes(self, schema: str, table: str) -> list[IndexInfo]:
         with self._locked_read() as cur:

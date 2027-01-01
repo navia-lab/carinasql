@@ -438,8 +438,8 @@ def test_postgres_autocommit_ddl_and_view_ddl(monkeypatch: Any) -> None:
             self._rows = []
         elif "pg_index" in sql:
             self._rows = [("id",)]
-        elif "information_schema.columns" in sql:
-            self._rows = [("id", "integer", "NO", None)]
+        elif "pg_catalog.format_type" in sql:
+            self._rows = [("id", "integer", False, None, "", "")]
         else:
             self._rows = []
 
@@ -1317,8 +1317,8 @@ def test_postgres_pg_constraint_fk_ref_schema_ddl_and_stream_cursor() -> None:
                     ("orders", "tenant_id", "core", "tenants", "id", "NO ACTION", "RESTRICT", "fk_orders_tenant"),
                     ("orders", "org_id", "core", "tenants", "org_id", "NO ACTION", "RESTRICT", "fk_orders_tenant"),
                 ]
-            elif "information_schema.columns" in sql:
-                self._rows_out = [("tenant_id", "integer", "NO", None)]
+            elif "pg_catalog.format_type" in sql:
+                self._rows_out = [("tenant_id", "integer", False, None, "", "")]
             else:
                 self._rows_out = []
 
@@ -1347,6 +1347,63 @@ def test_postgres_pg_constraint_fk_ref_schema_ddl_and_stream_cursor() -> None:
     with drv._stream_cursor(conn, sql="/* note */ SELECT 1") as _:
         pass
     assert any(name is not None and name.startswith("carina_") for name in created_names)
+
+
+def test_postgres_get_columns_uses_pg_catalog_and_flags() -> None:
+    class _PgColCursor(_FakeCursor):
+        def execute(self, sql: str, params: Any = None) -> None:
+            super().execute(sql, params)
+            if "pg_index" in sql:
+                self._rows = [("id",)]
+            elif "pg_catalog.format_type" in sql:
+                self._rows = [
+                    ("id", "bigint", False, None, "d", ""),
+                    ("email", "character varying(255)", False, "''::character varying", "", ""),
+                    ("tags", "text[]", True, None, "", ""),
+                    ("full_info", "text", True, None, "", "s"),
+                ]
+            else:
+                self._rows = []
+
+    cur = _PgColCursor()
+    drv = PostgresDriver(ConnectionProfile(name="pg", dialect="postgresql", database="shop"))
+    drv._conn = _FakeConn(cur)
+
+    cols = drv.get_columns("public", "users")
+    assert [c.data_type for c in cols] == [
+        "bigint",
+        "character varying(255)",
+        "text[]",
+        "text",
+    ]
+    assert cols[0].auto_increment is True
+    assert cols[0].extra == "identity"
+    assert cols[3].extra == "generated"
+    assert cols[1].default == "''::character varying"
+
+
+def test_mysql_get_columns_reads_extra_and_normalizes_defaults() -> None:
+    cur = _FakeCursor(
+        rows=[
+            ("id", "bigint", "NO", None, "PRI", "auto_increment"),
+            ("status", "varchar(32)", "NO", "active", "", ""),
+            ("note", "varchar(255)", "NO", "", "", ""),
+            ("retries", "int", "NO", "0", "", ""),
+            ("updated_at", "timestamp", "NO", "CURRENT_TIMESTAMP", "", "DEFAULT_GENERATED on update CURRENT_TIMESTAMP"),
+            ("deleted_at", "datetime", "YES", None, "", ""),
+        ]
+    )
+    drv = MySQLDriver(ConnectionProfile(name="my", dialect="mysql", database="shop"))
+    drv._conn = _FakeConn(cur)
+
+    cols = drv.get_columns("shop", "jobs")
+    assert cols[0].auto_increment is True
+    assert cols[0].extra == "auto_increment"
+    assert cols[1].default == "'active'"
+    assert cols[2].default == "''"
+    assert cols[3].default == "0"
+    assert cols[4].default == "CURRENT_TIMESTAMP"
+    assert cols[5].default is None
 
 
 def test_mysql_expression_index_and_ssh_cancel_snapshot(monkeypatch: Any) -> None:

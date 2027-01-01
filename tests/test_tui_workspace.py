@@ -10,7 +10,13 @@ from tui_helpers import FakeSecretStore, make_demo_app
 from carinasql.config import ConnectionProfile, ConnectionStore
 from carinasql.db.demo import ensure_demo_db
 from carinasql.ui.app import CarinaApp
-from carinasql.ui.modals import AboutModal, ConfirmSqlModal, QueryHistoryModal, QuickJumpModal
+from carinasql.ui.modals import (
+    AboutModal,
+    CommandPaletteModal,
+    ConfirmSqlModal,
+    QueryHistoryModal,
+    QuickJumpModal,
+)
 from carinasql.ui.splitter import PaneSplitter
 from carinasql.ui.tabs.query_tab import QueryTabPane
 from carinasql.ui.tabs.table_tab import TableTabPane
@@ -398,3 +404,75 @@ async def test_about_modal_keybinding_and_welcome_button(tmp_path: Path) -> None
         await pilot.press("escape")
         await pilot.pause(0.1)
         assert not isinstance(app.screen, AboutModal)
+
+
+async def test_command_palette_context_guard_and_input_execution(tmp_path: Path) -> None:
+    app, _ = make_demo_app(tmp_path)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause(0.25)
+
+        # Ctrl+P opens CarinaSQL CommandPaletteModal (not Textual default)
+        await pilot.press("ctrl+p")
+        await pilot.pause(0.15)
+        assert isinstance(app.screen, CommandPaletteModal)
+
+        # Stacking guard: Ctrl+P while a modal is open does not push a second palette
+        stack_len = len(app.screen_stack)
+        await pilot.press("ctrl+p")
+        await pilot.pause(0.1)
+        assert len(app.screen_stack) == stack_len
+        await pilot.press("escape")
+        await pilot.pause(0.1)
+
+        # Open table tab and focus WHERE filter input; invoke command from palette
+        conn_id = next(iter(app.drivers.keys()))
+        await app.open_table_tab(conn_id, "main", "orders", "table")
+        await pilot.pause(0.3)
+        table_pane = app.query_one(TableTabPane)
+        await pilot.press("slash")
+        assert app.focused is table_pane.query_one(".filter-input", Input)
+
+        await pilot.press("ctrl+p")
+        await pilot.pause(0.15)
+        assert isinstance(app.screen, CommandPaletteModal)
+        flt = app.screen.query_one("#palette-filter", Input)
+        flt.value = "table indexes sub-tab"
+        await pilot.pause(0.1)
+        await pilot.press("enter")
+        await pilot.pause(0.2)
+        assert not isinstance(app.screen, CommandPaletteModal)
+        subtabs = table_pane.query_one(".table-subtabs", TabbedContent)
+        assert subtabs.active == f"{table_pane.pane_id}-tab-indexes"
+
+
+async def test_welcome_recent_connections_and_startup_mru(tmp_path: Path) -> None:
+    db1 = ensure_demo_db(tmp_path / "one.db")
+    db2 = ensure_demo_db(tmp_path / "two.db")
+    store = ConnectionStore(tmp_path / "connections.json", FakeSecretStore())
+    p1 = ConnectionProfile(id="c1", name="first-db", dialect="sqlite", file_path=str(db1))
+    p2 = ConnectionProfile(id="c2", name="second-db", dialect="sqlite", file_path=str(db2))
+    store.upsert(p1)
+    store.upsert(p2)
+
+    from carinasql.state import WorkspaceState, WorkspaceStore
+
+    ws_store = WorkspaceStore(tmp_path / "workspace.json")
+    ws_store.save(WorkspaceState(recent_connection_ids=["c2", "c1"]))
+
+    app = CarinaApp(store=store, workspace_store=ws_store)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await pilot.pause(0.35)
+        # Startup auto-connect must preserve MRU order (c2 before c1)
+        assert app._recent_connection_ids == ["c2", "c1"]
+        btns = list(app.query("#welcome-recent-list .btn-recent-conn"))
+        assert len(btns) == 2
+        assert "second-db" in str(btns[0].label)
+        assert "first-db" in str(btns[1].label)
+
+        # Clicking a connected recent connection opens a new SQL tab on it
+        await pilot.click(btns[0])
+        await pilot.pause(0.25)
+        tabs = app.query_one("#workspace-tabs", TabbedContent)
+        active = tabs.get_pane(tabs.active)
+        assert isinstance(active, QueryTabPane)
+        assert active.connection_id == "c2"
