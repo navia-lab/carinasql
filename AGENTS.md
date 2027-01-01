@@ -7,20 +7,21 @@ Engineering conventions and architecture reference for CarinaSQL.
 - `src/carinasql/cli.py`: `build_parser()`, `main()` (`carinasql` / `csql` CLI entry point, `--demo`, DSN/path startup).
 - `src/carinasql/config.py`: `ConnectionProfile` (including optional SSH fields), `SecretStore` (OS keyring), `ConnectionStore` (mode `0o600`, no plaintext passwords/passphrases), `write_json_atomic()`, `profile_from_target()`.
 - `src/carinasql/ssh.py`: `SshTunnel` (`asyncssh` local port forwarding on a background asyncio thread) and `create_ssh_tunnel()`.
-- `src/carinasql/state.py`: `SavedTab`, `WorkspaceState` (including pane dimensions), `WorkspaceStore`, `HistoryEntry`, `HistoryStore` (mode `0o600`, structured timestamp/DB metadata with legacy string-list compatibility).
+- `src/carinasql/state.py`: `SavedTab`, `WorkspaceState` (including pane dimensions and `recent_connection_ids`), `WorkspaceStore`, `HistoryEntry`, `HistoryStore` (mode `0o600`, structured timestamp/DB metadata with legacy string-list compatibility).
 - `src/carinasql/sql_complete.py`: `SchemaCatalog`, `ForeignKeyRef`, `CompletionItem`, `sqlglot`-backed SQL autocomplete engine (CTEs, subqueries, multi-line clauses, comment/string suppression, FK `JOIN ... ON`).
 - `src/carinasql/sql_utils.py`: dialect quoting, `%` escaping for parameterized execution, `format_sql_export_literal()`, `sqlglot_dialect_name()`, and parameterized `UPDATE`/`DELETE`/`INSERT`/batch `INSERT` builders.
-- `src/carinasql/sql_ddl.py`: `DIALECT_TYPE_PRESETS`, `ColumnDef` (including `auto_increment`, `unique`), `IndexDef`, `ForeignKeyDef`, dialect-aware `CREATE TABLE` / `ALTER TABLE` / database / index / FK builders, `build_cancel_session_statement()`, and SQL templates.
+- `src/carinasql/sql_ddl.py`: `DIALECT_TYPE_PRESETS`, `ColumnDef` (including `auto_increment`, `unique`, `extra`), `IndexDef`, `ForeignKeyDef`, dialect-aware `CREATE TABLE` / `ALTER TABLE` / `build_alter_column_statements()` / database / index / FK builders, `build_cancel_session_statement()`, and SQL templates.
 - `src/carinasql/sql_script.py`: dialect-aware `iter_sql_statements()`, `split_sql_statements()`, `statement_at_offset()`, `strip_leading_comments()`, `validate_where_clause()`, `DDL_STATEMENT_RE`, `build_explain_statement()`, and `format_sql()`.
 - `src/carinasql/csv_import.py`: `CsvInspection`, `inspect_csv_file()`, `auto_map_csv_columns()`, `coerce_csv_value()`, and `iter_csv_import_rows()`.
 - `src/carinasql/db/base.py`: `DatabaseDriver` ABC, `QueryCancelledError`, `ResultSet`, `SchemaObject`, `SessionInfo`, `ImportResult`, `ScriptResult`, `_locked_read()`, `_stream_cursor()`, `_begin_transaction()`, shared lock/transaction/pagination/query/staged-write/export/import/script/tunnel lifecycle logic, normalized `DatabaseError`.
 - `src/carinasql/db/{sqlite,postgres,mysql}.py`: dialect-specific connection setup, streaming cursors, cancellation, schema introspection (extended objects, `pg_constraint` FKs on PostgreSQL, shared `_query_foreign_keys()` on MySQL/PostgreSQL), and active sessions (`list_sessions()`, `cancel_session()`).
 - `src/carinasql/db/demo.py`: sample SQLite DB generator for `carinasql --demo`.
 - `src/carinasql/ui/app.tcss`: single source of truth for colors, spacing, borders, and global widget overrides.
+- `src/carinasql/ui/commands.py`: `PaletteCommand` and `collect_palette_commands()` providing context-aware commands and shortcuts for `CommandPaletteModal`.
 - `src/carinasql/ui/connection_manager.py`: `ConnectionManager` and `close_unique_drivers()` owning active drivers, multi-DB handles, catalog snapshots, and SSH tunnel handoff.
-- `src/carinasql/ui/modals/{base,common,connection,data,io,sessions,table_designer}.py`: `BaseModal` template, `_FilterListModal`, `AboutModal`, domain-grouped dialogs (including `FkLookupModal`, `HistorySelection`), and pure `TableDesignState` (re-exported by `carinasql.ui.modals`).
-- `src/carinasql/ui/sidebar.py`: schema tree (`guide_depth = 2`) and connection actions.
-- `src/carinasql/ui/sidebar_actions.py`: sidebar object action menu, DDL/table designer, CSV import, and script runner workflows operating on `CarinaApp`.
+- `src/carinasql/ui/modals/{base,common,connection,data,files,io,sessions,table_designer}.py`: `BaseModal` template, `_FilterListModal`, `AboutModal`, `CommandPaletteModal`, `FileBrowserModal`, `PathInput`, `complete_filesystem_path()`, domain-grouped dialogs (including `FkLookupModal`, `HistorySelection`), and pure `TableDesignState` (re-exported by `carinasql.ui.modals`).
+- `src/carinasql/ui/sidebar.py`: schema tree (`guide_depth = 2`), `highlighted_target()`, and connection actions.
+- `src/carinasql/ui/sidebar_actions.py`: sidebar object action menu, DDL/table designer (`open_alter_table_for_object()`), CSV import, and script runner workflows operating on `CarinaApp`.
 - `src/carinasql/ui/splitter.py`: `PaneSplitter` draggable 1-cell divider for resizing adjacent panes.
 - `src/carinasql/ui/tabs/autocomplete.py`: shared `AutocompletePopup` controller used by SQL and filter inputs.
 - `src/carinasql/ui/tabs/{table_tab,query_tab}.py`: independent workspace tab panes (staged edits, CSV import, multi-result sets, streaming `.sql` scripts, cancellation, `EXPLAIN`, format, export).

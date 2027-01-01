@@ -8,6 +8,7 @@ from carinasql.ui.modals.base import BaseModal
 from carinasql.ui.modals.common import (
     AboutModal,
     ActionOption,
+    CommandPaletteModal,
     ConfirmSqlModal,
     DatabasePickerModal,
     FilePathModal,
@@ -25,6 +26,11 @@ from carinasql.ui.modals.data import (
     FkLookupModal,
     InsertRowModal,
     ObjectDdlModal,
+)
+from carinasql.ui.modals.files import (
+    FileBrowserModal,
+    PathInput,
+    complete_filesystem_path,
 )
 from carinasql.ui.modals.io import (
     CsvImportModal,
@@ -45,6 +51,7 @@ __all__ = [
     "ActionOption",
     "BaseModal",
     "CellDetailModal",
+    "CommandPaletteModal",
     "ConfirmSqlModal",
     "ConnectionModal",
     "CsvImportModal",
@@ -52,6 +59,7 @@ __all__ = [
     "EditCellModal",
     "ExportConfig",
     "ExportModal",
+    "FileBrowserModal",
     "FilePathModal",
     "FkLookupModal",
     "HistorySelection",
@@ -59,6 +67,7 @@ __all__ = [
     "ObjectActionsModal",
     "ObjectDdlModal",
     "PasswordPromptModal",
+    "PathInput",
     "QueryHistoryModal",
     "QuickJumpModal",
     "RunScriptConfig",
@@ -69,4 +78,5 @@ __all__ = [
     "TableDesignState",
     "TableDesignerModal",
     "TransactionPromptModal",
+    "complete_filesystem_path",
 ]

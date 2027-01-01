@@ -6,6 +6,7 @@
 
 | Key | Action |
 | --- | --- |
+| `Ctrl+P` | Open context-aware command palette |
 | `Ctrl+N` | Open new connection dialog |
 | `Ctrl+T` | Open new SQL query tab |
 | `Ctrl+W` | Close active workspace tab |
@@ -72,7 +73,8 @@
 | `i` / `Ctrl+D` | Insert new row / duplicate selected row with SQL preview |
 | `e` / `Enter` on cell | Stage inline cell edit (tables with primary key) |
 | `n` | Stage `NULL` on selected nullable non-PK cell |
-| `d` | Toggle staged delete on selected row |
+| `d` | Toggle staged delete on selected row (`Data`) / drop selected index (`Indexes`) |
+| `a` (`Columns`/`Indexes`/`FKs`) | Open Table Designer (`Alter Table`) on the active metadata sub-tab |
 | `Ctrl+S` / `u` (table tab) | Commit staged changes atomically / revert staged changes |
 | `g` | Follow foreign key to filtered target table tab |
 | `v` / `y` | View full cell value / copy cell to clipboard |

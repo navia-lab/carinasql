@@ -37,6 +37,7 @@ from carinasql.db import (
     IndexInfo,
     PageResult,
 )
+from carinasql.sql_ddl import build_drop_index_statement
 from carinasql.sql_utils import (
     build_delete_statement,
     build_row_update_statement,
@@ -167,6 +168,7 @@ class TableTabPane(TabPane):
         Binding("e", "edit_cell", "Edit"),
         Binding("n", "set_cell_null", "NULL", show=False),
         Binding("d", "delete_row", "Del"),
+        Binding("a", "alter_from_subtab", "Alter", show=False),
         Binding("g", "follow_fk", "FK"),
         Binding("ctrl+s", "save_staged", "Save"),
         Binding("u", "revert_staged", "Revert", show=False),
@@ -207,6 +209,9 @@ class TableTabPane(TabPane):
         focus_on_mount: bool = False,
         on_state_changed: Callable[[], None] | None = None,
         on_open_table: Callable[[str, str, str, str, str], None] | None = None,
+        on_alter_table: Callable[[str, str, str, str, Literal["columns", "indexes", "fks"]], None]
+        | None = None,
+        on_schema_changed: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(Content(title), id=pane_id)
         self.pane_id = pane_id
@@ -218,6 +223,8 @@ class TableTabPane(TabPane):
         self.object_type = object_type
         self._on_state_changed = on_state_changed
         self._on_open_table = on_open_table
+        self._on_alter_table = on_alter_table
+        self._on_schema_changed = on_schema_changed
         self._initial_subtab = (
             initial_subtab if 0 <= initial_subtab < len(self._SUBTAB_CLASSES) else 0
         )
@@ -233,6 +240,7 @@ class TableTabPane(TabPane):
         self.columns: list[str] = []
         self.raw_rows: list[tuple[Any, ...]] = []
         self.columns_meta: list[ColumnInfo] = []
+        self.indexes_meta: list[IndexInfo] = []
         self.foreign_keys_meta: list[ForeignKeyInfo] = []
         self._staged_updates: dict[tuple[int, str], Any] = {}
         self._staged_deletes: set[int] = set()
@@ -277,10 +285,20 @@ class TableTabPane(TabPane):
                 yield popup
             with TabPane("Columns", id=f"{self.pane_id}-tab-columns"):
                 yield DataTable(cursor_type="row", zebra_stripes=True, classes="meta-grid cols-grid")
+                with Horizontal(classes="subtab-bar"):
+                    yield Button("+ Add Column", classes="btn-subtab-add-col")
+                    yield Button("Alter Table", classes="btn-subtab-alter-table btn-alter-cols")
             with TabPane("Indexes", id=f"{self.pane_id}-tab-indexes"):
                 yield DataTable(cursor_type="row", zebra_stripes=True, classes="meta-grid idx-grid")
+                with Horizontal(classes="subtab-bar"):
+                    yield Button("+ Add Index", classes="btn-subtab-add-idx")
+                    yield Button("Drop Index", classes="btn-subtab-drop-idx btn-danger")
+                    yield Button("Alter Table", classes="btn-subtab-alter-table btn-alter-idx")
             with TabPane("Foreign Keys", id=f"{self.pane_id}-tab-fks"):
                 yield DataTable(cursor_type="row", zebra_stripes=True, classes="meta-grid fk-grid")
+                with Horizontal(classes="subtab-bar"):
+                    yield Button("Follow FK", classes="btn-subtab-follow-fk")
+                    yield Button("Alter Table", classes="btn-subtab-alter-table btn-alter-fks")
             with TabPane("DDL", id=f"{self.pane_id}-tab-ddl"):
                 yield TextArea(
                     "",
@@ -421,14 +439,17 @@ class TableTabPane(TabPane):
         else:
             await action()
 
-    async def action_sort_current_column(self) -> None:
-        if self._in_text_input():
-            return
+    async def sort_current_column(self) -> None:
         grid = self.query_one(".data-grid", DataTable)
         col_idx = grid.cursor_column
         if 0 <= col_idx < len(self.columns):
             col_name = self.columns[col_idx]
             await self._run_guarded(lambda: self._toggle_sort(col_name))
+
+    async def action_sort_current_column(self) -> None:
+        if self._in_text_input():
+            return
+        await self.sort_current_column()
 
     async def _step_page(self, delta: int) -> None:
         total_pages = max(1, math.ceil(self.total_rows / self.page_size)) if self.total_rows else 1
@@ -492,8 +513,8 @@ class TableTabPane(TabPane):
             return
         self.revert_staged_changes()
 
-    async def action_follow_fk(self) -> None:
-        if self._in_text_input() or self._on_open_table is None:
+    async def follow_selected_fk(self) -> None:
+        if self._on_open_table is None:
             return
         subtabs = self.query_one(".table-subtabs", TabbedContent)
         if subtabs.active == self._subtab_id("tab-fks"):
@@ -552,6 +573,11 @@ class TableTabPane(TabPane):
         where = f"{quote_ident(ref_col, self.driver.dialect)} = {format_sql_export_literal(value, self.driver.dialect)}"
         self._on_open_table(self.connection_id, self.database, ref_schema, fk.ref_table, where)
 
+    async def action_follow_fk(self) -> None:
+        if self._in_text_input():
+            return
+        await self.follow_selected_fk()
+
     def action_view_cell(self) -> None:
         if self._in_text_input():
             return
@@ -577,10 +603,85 @@ class TableTabPane(TabPane):
             return
         await self._run_guarded(self._cycle_page_size_now)
 
-    def action_delete_row(self) -> None:
-        if self._in_text_input() or not self._on_data_subtab():
+    def open_alter_table(self, initial_tab: Literal["columns", "indexes", "fks"] = "columns") -> None:
+        if not self._ensure_writable_table():
             return
-        self.toggle_delete_selected_row()
+        if self._on_alter_table is None:
+            return
+        self._on_alter_table(
+            self.connection_id,
+            self.database,
+            self.schema,
+            self.table_name,
+            initial_tab,
+        )
+
+    def action_alter_from_subtab(self) -> None:
+        if self._in_text_input():
+            return
+        active = self.query_one(".table-subtabs", TabbedContent).active
+        if active == self._subtab_id("tab-columns"):
+            self.open_alter_table("columns")
+        elif active == self._subtab_id("tab-indexes"):
+            self.open_alter_table("indexes")
+        elif active == self._subtab_id("tab-fks"):
+            self.open_alter_table("fks")
+
+    def drop_selected_index(self) -> None:
+        if not self._ensure_writable_table():
+            return
+        if not self.indexes_meta:
+            self.notify("No indexes available to drop.", severity="warning")
+            return
+        idx_grid = self.query_one(".idx-grid", DataTable)
+        row_idx = idx_grid.cursor_row
+        if row_idx is None or not (0 <= row_idx < len(self.indexes_meta)):
+            self.notify("Select an index row first.", severity="warning")
+            return
+        idx_name = self.indexes_meta[row_idx].name
+        if (self.driver.dialect == "mysql" and idx_name.upper() == "PRIMARY") or (
+            self.driver.dialect == "sqlite" and idx_name.startswith("sqlite_autoindex_")
+        ):
+            self.notify(f"Cannot drop internal/primary index '{idx_name}'.", severity="warning")
+            return
+        sql, preview = build_drop_index_statement(
+            self.driver.dialect, self.schema, self.table_name, idx_name
+        )
+
+        def _on_confirm(confirmed: bool | None) -> None:
+            if confirmed:
+                self.run_worker(self._execute_drop_index(sql, idx_name), exclusive=False)
+
+        self.app.push_screen(
+            ConfirmSqlModal(
+                f"Drop Index: {idx_name}",
+                preview,
+                confirm_label="Drop Index",
+                confirm_classes="btn-danger",
+            ),
+            _on_confirm,
+        )
+
+    async def _execute_drop_index(self, sql: str, idx_name: str) -> None:
+        try:
+            await asyncio.to_thread(self.driver.execute_ddl, sql)
+        except DatabaseError as exc:
+            self.notify(f"Drop index failed: {exc}", severity="error")
+            return
+        # Reload metadata only so staged edits on the Data sub-tab are preserved.
+        await self.load_metadata()
+        if self._on_schema_changed is not None:
+            self._on_schema_changed()
+        self.notify(f"Dropped index '{idx_name}'.")
+
+    def action_delete_row(self) -> None:
+        if self._in_text_input():
+            return
+        active = self.query_one(".table-subtabs", TabbedContent).active
+        if active == self._subtab_id("tab-data"):
+            self.toggle_delete_selected_row()
+        elif active == self._subtab_id("tab-indexes"):
+            self.drop_selected_index()
 
     def action_import_csv(self) -> None:
         if self._in_text_input():
@@ -644,8 +745,13 @@ class TableTabPane(TabPane):
                 ".btn-edit",
                 ".btn-delete",
                 ".btn-import",
+                ".btn-subtab-add-col",
+                ".btn-subtab-add-idx",
+                ".btn-subtab-drop-idx",
+                ".btn-subtab-alter-table",
             ):
-                self.query_one(selector, Button).disabled = True
+                for btn in self.query(selector):
+                    btn.disabled = True
         await self.reload_all()
         self._try_apply_pending_focus()
 
@@ -720,6 +826,7 @@ class TableTabPane(TabPane):
             return
 
         self.columns_meta = cols
+        self.indexes_meta = idxs
         self.foreign_keys_meta = fks
         self._render_columns(cols)
         self._render_indexes(idxs)
@@ -1398,6 +1505,16 @@ class TableTabPane(TabPane):
             self.open_import_csv()
         elif btn.has_class("btn-export"):
             self.open_export()
+        elif btn.has_class("btn-subtab-add-col") or btn.has_class("btn-alter-cols"):
+            self.open_alter_table("columns")
+        elif btn.has_class("btn-subtab-add-idx") or btn.has_class("btn-alter-idx"):
+            self.open_alter_table("indexes")
+        elif btn.has_class("btn-subtab-drop-idx"):
+            self.drop_selected_index()
+        elif btn.has_class("btn-alter-fks"):
+            self.open_alter_table("fks")
+        elif btn.has_class("btn-subtab-follow-fk"):
+            await self.follow_selected_fk()
 
     async def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
         if not event.data_table.has_class("data-grid"):

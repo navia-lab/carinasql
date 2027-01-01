@@ -466,11 +466,14 @@ async def _open_create_table(app: CarinaApp, target: SidebarTarget) -> None:
             _on_confirm,
         )
 
+    db = app._resolve_database(target.connection_id, target.database)
+    catalog = app.catalogs.get((target.connection_id, db))
     app.push_screen(
         TableDesignerModal(
             mode="create",
             dialect=driver.dialect,
             schema=target.schema,
+            catalog=catalog,
         ),
         _on_design,
     )
@@ -499,9 +502,38 @@ async def _execute_create_table(
     )
 
 
-async def _open_alter_table(app: CarinaApp, target: SidebarTarget) -> None:
+async def open_alter_table_for_object(
+    app: CarinaApp,
+    connection_id: str,
+    database: str,
+    schema: str,
+    table_name: str,
+    *,
+    initial_tab: Literal["columns", "indexes", "fks"] = "columns",
+) -> None:
+    """Open TableDesignerModal in alter mode for a table object from any surface."""
+    target = SidebarTarget(
+        kind="object",
+        connection_id=connection_id,
+        database=database,
+        schema=schema,
+        name=table_name,
+        object_type="table",
+    )
+    await _open_alter_table(app, target, initial_tab=initial_tab)
+
+
+async def _open_alter_table(
+    app: CarinaApp,
+    target: SidebarTarget,
+    *,
+    initial_tab: Literal["columns", "indexes", "fks"] = "columns",
+) -> None:
     driver = _require_driver(app, target)
     if driver is None:
+        return
+    if driver.profile.read_only:
+        app.notify(f"Connection '{driver.profile.name}' is read-only.", severity="warning")
         return
     try:
         cols, idxs, fks = await asyncio.gather(
@@ -554,6 +586,8 @@ async def _open_alter_table(app: CarinaApp, target: SidebarTarget) -> None:
             _on_confirm,
         )
 
+    db = app._resolve_database(target.connection_id, target.database)
+    catalog = app.catalogs.get((target.connection_id, db))
     app.push_screen(
         TableDesignerModal(
             mode="alter",
@@ -563,6 +597,8 @@ async def _open_alter_table(app: CarinaApp, target: SidebarTarget) -> None:
             columns=cols,
             indexes=idxs,
             foreign_keys=fks,
+            catalog=catalog,
+            initial_tab=initial_tab,
         ),
         _on_design,
     )

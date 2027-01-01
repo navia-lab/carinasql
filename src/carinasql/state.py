@@ -19,6 +19,25 @@ MAX_HISTORY_ENTRY_CHARS = 65536
 DEFAULT_QUERY_EDITOR_PERCENT = 40
 MIN_QUERY_EDITOR_PERCENT = 20
 MAX_QUERY_EDITOR_PERCENT = 80
+MAX_RECENT_CONNECTIONS = 8
+
+
+def _normalize_recent_ids(raw: object) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        conn_id = item.strip()
+        if not conn_id or conn_id in seen:
+            continue
+        seen.add(conn_id)
+        result.append(conn_id)
+        if len(result) >= MAX_RECENT_CONNECTIONS:
+            break
+    return result
 
 
 def _clamp_int(raw: object, default: int, lo: int, hi: int) -> int:
@@ -92,12 +111,13 @@ class SavedTab:
 
 @dataclass(slots=True)
 class WorkspaceState:
-    """Open tabs, active tab index, and pane dimensions persisted across runs."""
+    """Open tabs, active tab index, pane dimensions, and recent connections."""
 
     active_index: int = 0
     tabs: list[SavedTab] = field(default_factory=list)
     sidebar_width: int = DEFAULT_SIDEBAR_WIDTH
     query_editor_percent: int = DEFAULT_QUERY_EDITOR_PERCENT
+    recent_connection_ids: list[str] = field(default_factory=list)
 
 
 class WorkspaceStore:
@@ -142,11 +162,13 @@ class WorkspaceStore:
             MIN_QUERY_EDITOR_PERCENT,
             MAX_QUERY_EDITOR_PERCENT,
         )
+        recent_connection_ids = _normalize_recent_ids(raw.get("recent_connection_ids", []))
         return WorkspaceState(
             active_index=active_index,
             tabs=tabs,
             sidebar_width=sidebar_width,
             query_editor_percent=query_editor_percent,
+            recent_connection_ids=recent_connection_ids,
         )
 
     def save(self, state: WorkspaceState) -> None:
@@ -158,6 +180,7 @@ class WorkspaceStore:
                 MIN_QUERY_EDITOR_PERCENT,
                 min(MAX_QUERY_EDITOR_PERCENT, state.query_editor_percent),
             ),
+            "recent_connection_ids": _normalize_recent_ids(state.recent_connection_ids),
         }
         write_json_atomic(self.path, payload)
 

@@ -140,6 +140,7 @@ class ColumnDef:
     is_primary_key: bool = False
     auto_increment: bool = False
     unique: bool = False
+    extra: str = ""
 
 
 @dataclass(slots=True)
@@ -477,6 +478,95 @@ def build_rename_column_statement(
         f"RENAME COLUMN {quote_ident(old, dialect)} TO {quote_ident(new, dialect)}"
     )
     return sql, f"{sql};"
+
+
+def build_alter_column_statements(
+    dialect: str,
+    schema: str | None,
+    table: str,
+    old_col: ColumnDef,
+    new_col: ColumnDef,
+) -> tuple[list[str], str]:
+    """Build dialect-aware ALTER COLUMN / MODIFY COLUMN statements and preview."""
+    if dialect == "sqlite":
+        raise ValueError("SQLite does not support ALTER TABLE MODIFY/ALTER COLUMN.")
+    tbl = table.strip()
+    col_name = new_col.name.strip()
+    new_type = new_col.data_type.strip()
+    new_default = new_col.default.strip()
+    if not tbl:
+        raise ValueError("Table name is required.")
+    if not col_name:
+        raise ValueError("Column name is required.")
+    if not new_type:
+        raise ValueError(f"Data type is required for column {col_name!r}.")
+    _validate_column_expr(new_type, f"Data type for column {col_name!r}", dialect)
+    if new_default:
+        _validate_column_expr(new_default, f"DEFAULT expression for column {col_name!r}", dialect)
+
+    extra_low = old_col.extra.lower()
+    if "generated" in extra_low and "default_generated" not in extra_low:
+        raise ValueError(f"Generated column {col_name!r} cannot be altered in-place.")
+
+    type_changed = old_col.data_type.strip() != new_type
+    null_changed = old_col.nullable != new_col.nullable
+    default_changed = old_col.default.strip() != new_default
+    if not (type_changed or null_changed or default_changed):
+        raise ValueError(f"No changes detected for column {col_name!r}.")
+
+    target = qualify_table(schema, tbl, dialect)
+    qcol = quote_ident(col_name, dialect)
+
+    if dialect == "postgresql":
+        if default_changed and "identity" in extra_low:
+            raise ValueError(
+                f"Cannot SET/DROP DEFAULT on PostgreSQL identity column {col_name!r}."
+            )
+        actions: list[str] = []
+        if type_changed:
+            actions.append(f"ALTER COLUMN {qcol} TYPE {new_type}")
+        if null_changed:
+            actions.append(
+                f"ALTER COLUMN {qcol} {'DROP NOT NULL' if new_col.nullable else 'SET NOT NULL'}"
+            )
+        if default_changed:
+            if new_default:
+                actions.append(f"ALTER COLUMN {qcol} SET DEFAULT {new_default}")
+            else:
+                actions.append(f"ALTER COLUMN {qcol} DROP DEFAULT")
+        if len(actions) == 1:
+            sql = f"ALTER TABLE {target} {actions[0]}"
+        else:
+            sql = f"ALTER TABLE {target}\n" + ",\n".join(f"    {a}" for a in actions)
+        return [sql], f"{sql};"
+
+    if dialect == "mysql":
+        if default_changed and not type_changed and not null_changed:
+            if new_default:
+                sql = f"ALTER TABLE {target} ALTER COLUMN {qcol} SET DEFAULT {new_default}"
+            else:
+                sql = f"ALTER TABLE {target} ALTER COLUMN {qcol} DROP DEFAULT"
+            return [sql], f"{sql};"
+        keep_ai = old_col.auto_increment or new_col.auto_increment
+        if keep_ai and new_default:
+            raise ValueError(
+                f"Auto-increment column {col_name!r} cannot also have a DEFAULT value."
+            )
+        null_kw = "NULL" if new_col.nullable else "NOT NULL"
+        parts = [f"ALTER TABLE {target} MODIFY COLUMN {qcol} {new_type} {null_kw}"]
+        if keep_ai and "auto_increment" not in new_type.lower():
+            parts.append("AUTO_INCREMENT")
+        if new_default:
+            parts.append(f"DEFAULT {new_default}")
+        if (
+            "on update current_timestamp" in extra_low
+            and "on update" not in new_type.lower()
+        ):
+            parts.append("ON UPDATE CURRENT_TIMESTAMP")
+        sql = " ".join(parts)
+        return [sql], f"{sql};"
+
+    raise ValueError(f"ALTER COLUMN is not supported for {dialect}.")
 
 
 def build_add_foreign_key_statement(

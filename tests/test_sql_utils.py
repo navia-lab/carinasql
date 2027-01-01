@@ -746,3 +746,79 @@ def test_column_auto_increment_unique_and_presets() -> None:
             "bad",
             [ColumnDef("id", "BIGINT", False, "1", True, auto_increment=True)],
         )
+
+
+def test_build_alter_column_statements_dialects_and_guards() -> None:
+    from carinasql.sql_ddl import build_alter_column_statements
+
+    # SQLite rejects ALTER/MODIFY COLUMN
+    with pytest.raises(ValueError, match="SQLite does not support"):
+        build_alter_column_statements(
+            "sqlite",
+            "main",
+            "users",
+            ColumnDef("age", "INTEGER", True, ""),
+            ColumnDef("age", "TEXT", True, ""),
+        )
+
+    # PostgreSQL combines TYPE, SET/DROP NOT NULL, and SET/DROP DEFAULT
+    pg_stmts, _ = build_alter_column_statements(
+        "postgresql",
+        "public",
+        "users",
+        ColumnDef("email", "character varying(100)", True, ""),
+        ColumnDef("email", "varchar(255)", False, "''"),
+    )
+    assert len(pg_stmts) == 1
+    assert 'ALTER COLUMN "email" TYPE varchar(255)' in pg_stmts[0]
+    assert 'ALTER COLUMN "email" SET NOT NULL' in pg_stmts[0]
+    assert 'ALTER COLUMN "email" SET DEFAULT \'\'' in pg_stmts[0]
+
+    # PostgreSQL identity column blocks SET/DROP DEFAULT
+    with pytest.raises(ValueError, match="identity column"):
+        build_alter_column_statements(
+            "postgresql",
+            "public",
+            "users",
+            ColumnDef("id", "bigint", False, "", is_primary_key=True, auto_increment=True, extra="identity"),
+            ColumnDef("id", "bigint", False, "1", is_primary_key=True, auto_increment=True, extra="identity"),
+        )
+
+    # MySQL default-only change emits ALTER COLUMN SET/DROP DEFAULT
+    my_def, _ = build_alter_column_statements(
+        "mysql",
+        "shop",
+        "orders",
+        ColumnDef("status", "varchar(32)", False, "'pending'"),
+        ColumnDef("status", "varchar(32)", False, "'paid'"),
+    )
+    assert my_def == ["ALTER TABLE `shop`.`orders` ALTER COLUMN `status` SET DEFAULT 'paid'"]
+
+    # MySQL MODIFY COLUMN preserves AUTO_INCREMENT and ON UPDATE CURRENT_TIMESTAMP
+    my_ai, _ = build_alter_column_statements(
+        "mysql",
+        "shop",
+        "orders",
+        ColumnDef("id", "int", False, "", is_primary_key=True, auto_increment=True, extra="auto_increment"),
+        ColumnDef("id", "bigint", False, "", is_primary_key=True, auto_increment=True, extra="auto_increment"),
+    )
+    assert my_ai == ["ALTER TABLE `shop`.`orders` MODIFY COLUMN `id` bigint NOT NULL AUTO_INCREMENT"]
+
+    my_ts, _ = build_alter_column_statements(
+        "mysql",
+        "shop",
+        "orders",
+        ColumnDef("updated_at", "timestamp", False, "CURRENT_TIMESTAMP", extra="DEFAULT_GENERATED on update CURRENT_TIMESTAMP"),
+        ColumnDef("updated_at", "datetime", False, "CURRENT_TIMESTAMP", extra="DEFAULT_GENERATED on update CURRENT_TIMESTAMP"),
+    )
+    assert "ON UPDATE CURRENT_TIMESTAMP" in my_ts[0]
+
+    # No-op rejected
+    with pytest.raises(ValueError, match="No changes detected"):
+        build_alter_column_statements(
+            "postgresql",
+            "public",
+            "users",
+            ColumnDef("name", "text", True, ""),
+            ColumnDef("name", "text", True, ""),
+        )

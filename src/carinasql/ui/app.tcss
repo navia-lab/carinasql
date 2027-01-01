@@ -379,6 +379,54 @@ Sidebar > .sidebar--readonly {
     margin-right: 1;
 }
 
+#welcome-recent-section {
+    height: auto;
+    margin-bottom: 1;
+    padding: 0 1;
+    background: $surface;
+    border: round $border;
+}
+
+.welcome-section-title {
+    color: $accent;
+    text-style: bold;
+    margin-bottom: 0;
+}
+
+#welcome-recent-list {
+    height: auto;
+    margin-top: 0;
+}
+
+.btn-recent-conn,
+.btn-recent-conn.-style-default,
+.btn-recent-conn.-style-flat {
+    width: 1fr;
+    height: 1;
+    min-width: 0;
+    padding: 0 1;
+    margin: 0;
+    content-align: left middle;
+    text-align: left;
+    background: transparent;
+    color: $text;
+    overflow-x: hidden;
+    text-overflow: ellipsis;
+}
+
+.btn-recent-conn:hover,
+.btn-recent-conn.-style-default:hover,
+.btn-recent-conn.-style-flat:hover {
+    background: $surface-hover;
+}
+
+.btn-recent-conn:focus,
+.btn-recent-conn.-style-default:focus,
+.btn-recent-conn.-style-flat:focus {
+    background: $accent-soft;
+    text-style: bold;
+}
+
 /* Table Tab & Sub-tabs */
 .table-subtabs {
     height: 1fr;
@@ -508,6 +556,22 @@ QueryTabPane > .query--cell-null {
     align: left middle;
     background: $surface;
     border-top: solid $border;
+}
+
+.subtab-bar {
+    height: 3;
+    padding: 0 1;
+    align: left middle;
+    background: $surface;
+    border-top: solid $border;
+}
+
+.subtab-bar Button,
+.subtab-bar Button.-style-default,
+.subtab-bar Button.-style-flat {
+    margin-right: 1;
+    padding: 0 1;
+    min-width: 0;
 }
 
 .page-info {
@@ -1362,4 +1426,85 @@ ModalScreen {
     width: auto;
     min-width: 0;
     padding: 0 1;
+}
+
+.path-input-row {
+    height: 3;
+    width: 1fr;
+    align: left top;
+    margin-bottom: 0;
+}
+
+.path-input-row Input {
+    width: 1fr;
+    margin-right: 1;
+}
+
+.btn-browse,
+.btn-browse.-style-default,
+.btn-browse.-style-flat {
+    width: auto;
+    min-width: 0;
+    padding: 0 1;
+    margin: 0 1 0 0;
+}
+
+.path-input-row .btn-browse,
+.path-input-row .btn-browse.-style-default,
+.path-input-row .btn-browse.-style-flat {
+    width: auto;
+    margin: 1 0 0 0;
+}
+
+.modal-file-browser {
+    height: auto;
+    max-height: 96%;
+}
+
+#fb-nav-row {
+    height: 1;
+    width: 1fr;
+    align: left middle;
+    margin-bottom: 0;
+}
+
+#fb-nav-row Button,
+#fb-nav-row Button.-style-default,
+#fb-nav-row Button.-style-flat {
+    min-width: 0;
+    padding: 0 1;
+    margin-right: 1;
+}
+
+#fb-nav-row Checkbox {
+    margin: 0 0 0 1;
+}
+
+#fb-current-dir {
+    margin-bottom: 0;
+    overflow-x: hidden;
+    text-overflow: ellipsis;
+}
+
+#fb-tree {
+    height: 14;
+    background: $bg;
+    border: round $border;
+    scrollbar-size: 1 1;
+    margin-bottom: 1;
+}
+
+#fb-selected-path {
+    margin-bottom: 0;
+    overflow-x: hidden;
+    text-overflow: ellipsis;
+}
+
+.modal-palette {
+    width: 74;
+    max-width: 94%;
+}
+
+#palette-list {
+    height: 16;
 }

@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 from rich.text import Text
 from textual.app import ComposeResult
+from textual.containers import Horizontal
 from textual.events import Key
 from textual.widgets import Button, Input, Label, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
@@ -26,6 +27,7 @@ from carinasql import (
 from carinasql.state import HistoryEntry
 from carinasql.ui.helpers import detect_sql_language
 from carinasql.ui.modals.base import BaseModal, _FilterListModal, validate_file_path
+from carinasql.ui.modals.files import FileBrowserModal, PathInput
 
 
 class AboutModal(BaseModal[None]):
@@ -146,7 +148,9 @@ class FilePathModal(BaseModal[Path | None]):
 
     def compose_body(self) -> ComposeResult:
         yield Label("File path", classes="modal-label")
-        yield Input(value=str(self._default_path), id="file-path-input")
+        with Horizontal(classes="path-input-row"):
+            yield PathInput(value=str(self._default_path), id="file-path-input")
+            yield Button("Browse...", id="btn-file-browse", classes="btn-browse")
         yield Static("", id="file-path-status", classes="modal-status")
 
     def compose_buttons(self) -> ComposeResult:
@@ -187,9 +191,30 @@ class FilePathModal(BaseModal[Path | None]):
         if event.input.id == "file-path-input":
             self._submit()
 
+    def _open_browser(self) -> None:
+        raw = self.query_one("#file-path-input", Input).value.strip()
+
+        def _on_picked(picked: Path | None) -> None:
+            if picked is not None and self.is_mounted:
+                inp = self.query_one("#file-path-input", Input)
+                inp.value = str(picked)
+                self.set_status("#file-path-status", "")
+                inp.focus()
+
+        self.app.push_screen(
+            FileBrowserModal(
+                initial_path=raw or self._default_path,
+                mode="open" if self._must_exist else "save",
+                default_filename=self._default_path.name,
+            ),
+            _on_picked,
+        )
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "btn-file-cancel":
             self.dismiss(None)
+        elif event.button.id == "btn-file-browse":
+            self._open_browser()
         elif event.button.id == "btn-file-ok":
             self._submit()
 
@@ -451,6 +476,33 @@ class ObjectActionsModal(_FilterListModal[str]):
 
     def _result_value(self, item: Any) -> str:
         return item.action_id
+
+
+class CommandPaletteModal(_FilterListModal[Any]):
+    """Filterable command palette executing workspace, tab, and sidebar commands."""
+
+    dialog_classes = "modal-dialog modal-wide modal-palette"
+    filter_id = "palette-filter"
+    filter_placeholder = "Type a command or shortcut..."
+    list_id = "palette-list"
+    cancel_id = "btn-palette-cancel"
+    ok_id = "btn-palette-ok"
+    ok_label = "Run"
+
+    def __init__(self, commands: Sequence[Any]) -> None:
+        super().__init__("Command Palette", list(commands))
+
+    def _matches(self, item: Any, needle: str) -> bool:
+        haystack = f"{item.category} {item.label} {item.shortcut} {item.keywords}".lower()
+        return all(part in haystack for part in needle.split())
+
+    def _format_option(self, item: Any) -> str:
+        if item.shortcut:
+            return f"[{item.category}] {item.label} ({item.shortcut})"
+        return f"[{item.category}] {item.label}"
+
+    def _result_value(self, item: Any) -> Any:
+        return item
 
 
 class SqlNameModal(BaseModal[str | None]):

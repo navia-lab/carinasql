@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
@@ -29,6 +30,7 @@ from carinasql.sql_complete import SchemaCatalog
 from carinasql.state import (
     DEFAULT_QUERY_EDITOR_PERCENT,
     DEFAULT_SIDEBAR_WIDTH,
+    MAX_RECENT_CONNECTIONS,
     MAX_SIDEBAR_WIDTH,
     MIN_SIDEBAR_WIDTH,
     HistoryStore,
@@ -36,10 +38,12 @@ from carinasql.state import (
     WorkspaceState,
     WorkspaceStore,
 )
+from carinasql.ui.commands import PaletteCommand, collect_palette_commands
 from carinasql.ui.connection_manager import ConnectionManager, DbKey, close_unique_drivers
-from carinasql.ui.helpers import sanitize_dom_id
+from carinasql.ui.helpers import format_env_tags, sanitize_dom_id
 from carinasql.ui.modals import (
     AboutModal,
+    CommandPaletteModal,
     ConfirmSqlModal,
     ConnectionModal,
     DatabasePickerModal,
@@ -50,12 +54,28 @@ from carinasql.ui.modals import (
     TransactionPromptModal,
 )
 from carinasql.ui.sidebar import NodeKey, SchemaSnapshot, Sidebar
-from carinasql.ui.sidebar_actions import open_sidebar_actions
+from carinasql.ui.sidebar_actions import open_alter_table_for_object, open_sidebar_actions
 from carinasql.ui.splitter import PaneSplitter
 from carinasql.ui.tabs.query_tab import QueryTabPane
 from carinasql.ui.tabs.table_tab import TableTabPane
 
 _close_unique_drivers = close_unique_drivers
+
+
+class _RecentConnectionButton(Button):
+    """Welcome-tab button carrying a saved connection profile ID."""
+
+    def __init__(self, connection_id: str, label: Text) -> None:
+        super().__init__(label, classes="btn-recent-conn")
+        self.connection_id = connection_id
+
+
+def _format_profile_target(profile: ConnectionProfile) -> str:
+    if profile.dialect == "sqlite":
+        return profile.file_path or ":memory:"
+    if profile.database:
+        return f"{profile.host}:{profile.port}/{profile.database}"
+    return f"{profile.host}:{profile.port}"
 
 
 class CarinaApp(App[None]):
@@ -64,8 +84,10 @@ class CarinaApp(App[None]):
     TITLE = APP_NAME
     SUB_TITLE = f"v{__version__}"
     CSS_PATH = "app.tcss"
+    ENABLE_COMMAND_PALETTE = False
 
     BINDINGS = [
+        Binding("ctrl+p", "open_command_palette", "Commands", priority=True),
         Binding("ctrl+t", "new_query_tab", "SQL", priority=True),
         Binding("ctrl+w", "close_active_tab", "Close", priority=True),
         Binding("ctrl+n", "new_connection", "Conn", priority=True),
@@ -123,6 +145,7 @@ class CarinaApp(App[None]):
         self._query_counter = 0
         self._sidebar_width: int = DEFAULT_SIDEBAR_WIDTH
         self._query_editor_percent: int = DEFAULT_QUERY_EDITOR_PERCENT
+        self._recent_connection_ids: list[str] = []
 
     @property
     def drivers(self) -> dict[str, DatabaseDriver]:
@@ -180,25 +203,29 @@ class CarinaApp(App[None]):
                         yield Static(f"{APP_NAME} v{__version__}", classes="welcome-title")
                         yield Static(
                             "Open table tabs and SQL query tabs side by side.\n"
-                            "Ctrl+N: new connection  |  Ctrl+T: new SQL tab  |  Ctrl+W: close tab",
+                            "Ctrl+P: command palette  |  Ctrl+N: new connection  |  Ctrl+T: new SQL tab",
                             classes="welcome-body",
                         )
+                        with Vertical(id="welcome-recent-section", classes="hidden"):
+                            yield Static("Recent Connections", classes="welcome-section-title")
+                            yield Vertical(id="welcome-recent-list")
                         yield Static(
                             Text(
                                 "Keys:\n"
-                                "  Ctrl+N             New connection  |  Sidebar: a actions, e edit, d disconnect, Del delete\n"
+                                "  Ctrl+P             Command palette (search actions and shortcuts)\n"
+                                "  Ctrl+N             New connection  |  Sidebar: a menu, e edit, d disc, Del del\n"
                                 "  Ctrl+T / Ctrl+W    New / close tab  |  Ctrl+K: jump to table/view\n"
                                 "  Ctrl+B             Toggle sidebar  |  Alt+Left/Right: sidebar width\n"
                                 "  F6 / Ctrl+G        Cycle focus  |  Ctrl+Up/Down: editor split\n"
                                 "  Ctrl+PgUp/PgDn     Switch tabs (or Alt+1..9, Ctrl+Left/Right)\n"
                                 "  F5 / Ctrl+R        Run SQL  |  F9: run stmt  |  F8: explain  |  Alt+F: format\n"
-                                "  Alt+C              Cancel query  |  [/]: result sets  |  Ctrl+O/S: open/save .sql\n"
+                                "  Alt+C              Cancel query  |  [/]: results  |  Ctrl+O/S: open/save .sql\n"
                                 "  Alt+X              Run .sql script from disk  |  I: import CSV (table tab)\n"
                                 "  Alt+T / M / R      Toggle manual txn / Commit / Rollback  |  Alt+L: row limit\n"
                                 "  Alt+H              History  |  Tab / Ctrl+Space: autocomplete  |  x: export\n"
-                                "  Table grid         /: filter (Enter/Ctrl+L/c)  s: sort  i: +row  Ctrl+D: dup\n"
-                                "                     e: edit  n: NULL  d: del  Ctrl+S: save  u: revert  g: FK\n"
-                                "                     v: view cell  y: copy cell  p: page size  [/]: page  1..5: sub-tabs"
+                                "  Table grid         /: filter (Enter/Ctrl+L/c) s: sort i: +row Ctrl+D: dup\n"
+                                "                     e: edit n: NULL d: del Ctrl+S: save u: revert g: FK\n"
+                                "                     v: view y: copy p: size [/]: page 1..5: sub-tabs"
                             ),
                             classes="welcome-body",
                         )
@@ -243,7 +270,9 @@ class CarinaApp(App[None]):
 
         if self._initial_profile is not None:
             connected = await self.connect_profile(
-                self._initial_profile, persist=self._persist_initial
+                self._initial_profile,
+                persist=self._persist_initial,
+                record_recent=False,
             )
             if connected:
                 await self.open_query_tab(self._initial_profile.id)
@@ -251,13 +280,19 @@ class CarinaApp(App[None]):
 
         ws = self.workspace_store.load()
         self._query_editor_percent = ws.query_editor_percent
+        self._recent_connection_ids = list(ws.recent_connection_ids)
         self.set_sidebar_width(ws.sidebar_width, persist=False)
         referenced_ids = {t.connection_id for t in ws.tabs}
 
         for profile in list(self.profiles.values()):
             if profile.dialect == "sqlite":
                 if profile.file_path == ":memory:" or Path(profile.file_path).expanduser().exists():
-                    await self.connect_profile(profile, persist=False, refresh=False)
+                    await self.connect_profile(
+                        profile,
+                        persist=False,
+                        refresh=False,
+                        record_recent=False,
+                    )
             elif profile.id in referenced_ids and profile.save_password:
                 pw = await asyncio.to_thread(self.store.load_password, profile)
                 if pw is not None:
@@ -268,7 +303,12 @@ class CarinaApp(App[None]):
                         )
                         if ssh_pw is not None:
                             profile.ssh_passphrase = ssh_pw
-                    await self.connect_profile(profile, persist=False, refresh=False)
+                    await self.connect_profile(
+                        profile,
+                        persist=False,
+                        refresh=False,
+                        record_recent=False,
+                    )
 
         opened_dbs: set[DbKey] = set()
         for tab in ws.tabs:
@@ -381,6 +421,7 @@ class CarinaApp(App[None]):
                     tabs=saved_tabs,
                     sidebar_width=self._sidebar_width,
                     query_editor_percent=self._query_editor_percent,
+                    recent_connection_ids=list(self._recent_connection_ids),
                 )
             )
         except OSError:
@@ -709,12 +750,60 @@ class CarinaApp(App[None]):
             await self.refresh_sidebar(focus_key=target_focus)
         return child
 
+    def _record_recent_connection(self, connection_id: str) -> None:
+        if not connection_id:
+            return
+        self._recent_connection_ids = [
+            connection_id,
+            *[cid for cid in self._recent_connection_ids if cid != connection_id],
+        ][:MAX_RECENT_CONNECTIONS]
+
+    async def _refresh_welcome_recent(self) -> None:
+        if not self.is_mounted:
+            return
+        try:
+            section = self.query_one("#welcome-recent-section", Vertical)
+            container = self.query_one("#welcome-recent-list", Vertical)
+        except Exception:
+            return
+
+        ordered_ids: list[str] = []
+        seen: set[str] = set()
+        for cid in self._recent_connection_ids:
+            if cid in self.profiles and cid not in seen:
+                seen.add(cid)
+                ordered_ids.append(cid)
+        for cid in self.profiles:
+            if len(ordered_ids) >= MAX_RECENT_CONNECTIONS:
+                break
+            if cid not in seen:
+                seen.add(cid)
+                ordered_ids.append(cid)
+
+        await container.remove_children()
+        if not ordered_ids:
+            section.add_class("hidden")
+            return
+        section.remove_class("hidden")
+
+        buttons: list[_RecentConnectionButton] = []
+        for cid in ordered_ids:
+            profile = self.profiles[cid]
+            state_label = "connected" if cid in self.drivers else "offline"
+            tags = " ".join(label for label, _ in format_env_tags(profile))
+            tag_prefix = f"{tags} " if tags else ""
+            target = _format_profile_target(profile)
+            label = Text(f"{tag_prefix}{profile.name} [{profile.dialect}] {target} ({state_label})")
+            buttons.append(_RecentConnectionButton(cid, label))
+        await container.mount(*buttons)
+
     async def connect_profile(
         self,
         profile: ConnectionProfile,
         *,
         persist: bool = True,
         refresh: bool = True,
+        record_recent: bool = True,
     ) -> bool:
         driver = create_driver(profile)
         try:
@@ -753,6 +842,9 @@ class CarinaApp(App[None]):
                     severity="warning",
                 )
 
+        if record_recent and self._persist_workspace:
+            self._record_recent_connection(profile.id)
+            self.save_workspace()
         if refresh:
             await self.refresh_sidebar()
         self.notify(f"Connected: {profile.name} ({profile.dialect})")
@@ -919,6 +1011,7 @@ class CarinaApp(App[None]):
                 snapshots.append(SchemaSnapshot(profile=profile, schemas={}, connected=False))
 
         self.query_one("#sidebar", Sidebar).populate(snapshots, focus_key=focus_key)
+        await self._refresh_welcome_recent()
         for task in catalog_tasks:
             self.run_worker(task, exclusive=False)
 
@@ -1030,6 +1123,8 @@ class CarinaApp(App[None]):
             focus_on_mount=focus,
             on_state_changed=self.save_workspace,
             on_open_table=self._handle_table_fk_open,
+            on_alter_table=self._handle_table_alter_open,
+            on_schema_changed=lambda: self.run_worker(self.refresh_sidebar(), exclusive=False),
         )
         self._opening_tabs.add(pane_id)
         try:
@@ -1177,6 +1272,26 @@ class CarinaApp(App[None]):
                 database=database,
                 where_clause=where_clause,
                 force_filter=True,
+            ),
+            exclusive=False,
+        )
+
+    def _handle_table_alter_open(
+        self,
+        connection_id: str,
+        database: str,
+        schema: str,
+        table_name: str,
+        initial_tab: Literal["columns", "indexes", "fks"],
+    ) -> None:
+        self.run_worker(
+            open_alter_table_for_object(
+                self,
+                connection_id,
+                database,
+                schema,
+                table_name,
+                initial_tab=initial_tab,
             ),
             exclusive=False,
         )
@@ -1515,6 +1630,9 @@ class CarinaApp(App[None]):
         profile = self.profiles.get(connection_id)
         await self.disconnect_connection(connection_id)
         self.profiles.pop(connection_id, None)
+        self._recent_connection_ids = [
+            cid for cid in self._recent_connection_ids if cid != connection_id
+        ]
         try:
             await asyncio.to_thread(self.store.remove, connection_id)
         except OSError as exc:
@@ -1685,11 +1803,31 @@ class CarinaApp(App[None]):
     ) -> None:
         open_sidebar_actions(self, event.target)
 
+    def action_open_command_palette(self) -> None:
+        if self.screen is not self.screen_stack[0]:
+            return
+        commands = collect_palette_commands(self)
+
+        def _on_picked(command: PaletteCommand | None) -> None:
+            if command is None:
+                return
+            result = command.action()
+            if inspect.isawaitable(result):
+                self.run_worker(result, exclusive=False)
+
+        self.push_screen(CommandPaletteModal(commands), _on_picked)
+
     def action_show_about(self) -> None:
         self.push_screen(AboutModal())
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "btn-welcome-conn":
+        if isinstance(event.button, _RecentConnectionButton):
+            cid = event.button.connection_id
+            if cid in self.drivers:
+                self.run_worker(self.open_query_tab(cid), exclusive=False)
+            else:
+                self.run_worker(self.connect_saved_profile(cid), exclusive=False)
+        elif event.button.id == "btn-welcome-conn":
             self.action_new_connection()
         elif event.button.id == "btn-welcome-about":
             self.action_show_about()

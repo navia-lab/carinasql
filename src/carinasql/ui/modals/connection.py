@@ -16,6 +16,7 @@ from textual.widgets import Button, Checkbox, Input, Label, Select, Static
 from carinasql.config import DEFAULT_PORTS, DEFAULT_SSH_PORT, VALID_ENVIRONMENTS, ConnectionProfile
 from carinasql.db import DatabaseError, create_driver
 from carinasql.ui.modals.base import BaseModal
+from carinasql.ui.modals.files import FileBrowserModal, PathInput
 
 _SSL_MODES = ("", "disable", "allow", "prefer", "require", "verify-ca", "verify-full")
 
@@ -91,11 +92,13 @@ class ConnectionModal(BaseModal[ConnectionProfile | None]):
 
             with Vertical(id="sqlite-fields"):
                 yield Label("SQLite File Path (or :memory:)", classes="modal-label")
-                yield Input(
-                    value=existing.file_path if existing else "",
-                    placeholder="/path/to/database.db",
-                    id="conn-file",
-                )
+                with Horizontal(classes="path-input-row"):
+                    yield PathInput(
+                        value=existing.file_path if existing else "",
+                        placeholder="/path/to/database.db",
+                        id="conn-file",
+                    )
+                    yield Button("Browse...", id="btn-conn-file-browse", classes="btn-browse")
 
             with Vertical(id="server-fields"):
                 with Horizontal(classes="modal-field-row"):
@@ -198,21 +201,20 @@ class ConnectionModal(BaseModal[ConnectionProfile | None]):
                                 placeholder=str(DEFAULT_SSH_PORT),
                                 id="conn-ssh-port",
                             )
-                    with Horizontal(classes="modal-field-row"):
-                        with Vertical(classes="modal-col"):
-                            yield Label("SSH User", classes="modal-label")
-                            yield Input(
-                                value=existing.ssh_user if existing else "",
-                                placeholder="ubuntu",
-                                id="conn-ssh-user",
-                            )
-                        with Vertical(classes="modal-col-last"):
-                            yield Label("Identity File", classes="modal-label")
-                            yield Input(
-                                value=existing.ssh_key_path if existing else "",
-                                placeholder="~/.ssh/id_ed25519",
-                                id="conn-ssh-key",
-                            )
+                    yield Label("SSH User", classes="modal-label")
+                    yield Input(
+                        value=existing.ssh_user if existing else "",
+                        placeholder="ubuntu",
+                        id="conn-ssh-user",
+                    )
+                    yield Label("Identity File", classes="modal-label")
+                    with Horizontal(classes="path-input-row"):
+                        yield PathInput(
+                            value=existing.ssh_key_path if existing else "",
+                            placeholder="~/.ssh/id_ed25519",
+                            id="conn-ssh-key",
+                        )
+                        yield Button("Browse...", id="btn-conn-ssh-key-browse", classes="btn-browse")
                     yield Label("SSH Passphrase", classes="modal-label")
                     ssh_pw_placeholder = (
                         "leave empty to keep saved"
@@ -385,9 +387,49 @@ class ConnectionModal(BaseModal[ConnectionProfile | None]):
         if self.is_mounted:
             self._set_status(summary, "ok")
 
+    def _open_file_browser(self, input_id: str, *, mode: str, title: str, default_ssh: bool = False) -> None:
+        raw = self.query_one(f"#{input_id}", Input).value.strip()
+        initial: Path | str | None = raw
+        if not initial and default_ssh:
+            ssh_dir = Path.home() / ".ssh"
+            if ssh_dir.is_dir():
+                initial = ssh_dir
+
+        def _on_picked(picked: Path | None) -> None:
+            if picked is not None and self.is_mounted:
+                inp = self.query_one(f"#{input_id}", Input)
+                inp.value = str(picked)
+                inp.focus()
+
+        browser_mode = "open" if mode == "open" else "save"
+        self.app.push_screen(
+            FileBrowserModal(
+                initial_path=initial,
+                mode=browser_mode,
+                title=title,
+                confirm_label="Select",
+            ),
+            _on_picked,
+        )
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "btn-conn-cancel":
             self.dismiss(None)
+            return
+        if event.button.id == "btn-conn-file-browse":
+            self._open_file_browser(
+                "conn-file",
+                mode="save",
+                title="Select SQLite Database",
+            )
+            return
+        if event.button.id == "btn-conn-ssh-key-browse":
+            self._open_file_browser(
+                "conn-ssh-key",
+                mode="open",
+                title="Select SSH Identity File",
+                default_ssh=True,
+            )
             return
 
         try:
