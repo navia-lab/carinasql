@@ -5,6 +5,8 @@ This project follows ZeroVer (`0.<minor>.<patch>`): the major version remains `0
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-02
+
 ### Added
 
 - Reusable filesystem path autocomplete (`PathInput` with `Tab`/`Shift+Tab` cycling) and `DirectoryTree` file browser (`FileBrowserModal` with ASCII icons, `Up`/`Home`, hidden-file toggle, and `open`/`save` modes) across `FilePathModal`, `ExportModal`, `RunScriptModal`, `CsvImportModal`, and `ConnectionModal` (SQLite path and SSH identity file).
@@ -82,7 +84,8 @@ This project follows ZeroVer (`0.<minor>.<patch>`): the major version remains `0
 - Optional SSH tunneling (`asyncssh[bcrypt]`), SSL options, OS keyring credential storage, read-only connection mode, and environment badges (`[DEV]`, `[STG]`, `[PROD]`, `[RO]`).
 - Tag-triggered GitHub Actions release pipeline with ZeroVer checks, standalone Linux `x86_64` binary bundling, Arch Linux `makepkg` validation, and `carinasql-bin` AUR publishing.
 
-[Unreleased]: https://github.com/navia-lab/carinasql/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/navia-lab/carinasql/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/navia-lab/carinasql/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/navia-lab/carinasql/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/navia-lab/carinasql/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/navia-lab/carinasql/releases/tag/v0.1.0
