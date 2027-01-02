@@ -14,6 +14,7 @@ from carinasql.ui.helpers import (
     export_rows_to_csv,
     export_rows_to_json,
     export_rows_to_sql_insert,
+    format_row_for_clipboard,
 )
 
 
@@ -139,3 +140,25 @@ def test_csv_import_skips_leading_blank_and_preserves_enum_array(tmp_path: Path)
     assert coerce_csv_value("internal", col_kind, empty_as_null=True) == "internal"
     assert coerce_csv_value("{1,2,3}", col_arr, empty_as_null=True) == "{1,2,3}"
     assert coerce_csv_value("a,b", col_set, empty_as_null=True) == "a,b"
+
+
+def test_format_row_for_clipboard_all_formats() -> None:
+    cols = ["id", "id", "name", "note", "raw"]
+    row = (1, 2, "a\tb\nc", None, b"\x0f")
+
+    tsv = format_row_for_clipboard(cols, row, fmt="tsv")
+    assert tsv == '1\t2\t"a\tb\nc"\t\t0f'
+
+    csv_line = format_row_for_clipboard(cols, row, fmt="csv")
+    assert csv_line == '1,2,"a\tb\nc",,0f'
+
+    js = json.loads(format_row_for_clipboard(cols, row, fmt="json"))
+    assert js == {"id": 1, "id_2": 2, "name": "a\tb\nc", "note": None, "raw": "0f"}
+
+    pg_sql = format_row_for_clipboard(
+        cols, row, fmt="sql", dialect="postgresql", table="events", schema="public"
+    )
+    assert pg_sql == (
+        'INSERT INTO "public"."events" ("id", "id", "name", "note", "raw") '
+        "VALUES (1, 2, E'a\tb\\nc', NULL, E'\\\\x0f'::bytea);"
+    )

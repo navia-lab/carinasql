@@ -22,6 +22,7 @@ from carinasql.ui.modals.common import (
 from carinasql.ui.modals.connection import ConnectionModal, PasswordPromptModal
 from carinasql.ui.modals.data import (
     CellDetailModal,
+    CopyRowModal,
     EditCellModal,
     FkLookupModal,
     InsertRowModal,
@@ -39,6 +40,12 @@ from carinasql.ui.modals.io import (
     RunScriptConfig,
     RunScriptModal,
 )
+from carinasql.ui.modals.queries import (
+    QueryParamsModal,
+    SavedQueriesModal,
+    SavedQuerySelection,
+    SaveQueryModal,
+)
 from carinasql.ui.modals.sessions import SessionsModal
 from carinasql.ui.modals.table_designer import (
     TableDesignerModal,
@@ -54,6 +61,7 @@ __all__ = [
     "CommandPaletteModal",
     "ConfirmSqlModal",
     "ConnectionModal",
+    "CopyRowModal",
     "CsvImportModal",
     "DatabasePickerModal",
     "EditCellModal",
@@ -69,9 +77,13 @@ __all__ = [
     "PasswordPromptModal",
     "PathInput",
     "QueryHistoryModal",
+    "QueryParamsModal",
     "QuickJumpModal",
     "RunScriptConfig",
     "RunScriptModal",
+    "SaveQueryModal",
+    "SavedQueriesModal",
+    "SavedQuerySelection",
     "SessionsModal",
     "SqlNameModal",
     "TableDesignResult",

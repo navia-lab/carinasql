@@ -132,3 +132,66 @@ def test_workspace_store_recent_connections_dedupe_cap_and_legacy(tmp_path: Path
         encoding="utf-8",
     )
     assert store.load().recent_connection_ids == ["a", "b"]
+
+
+def test_saved_query_store_crud_permissions_and_resilience(tmp_path: Path) -> None:
+    import pytest
+
+    from carinasql.state import SavedQuery, SavedQueryStore
+
+    sq_path = tmp_path / "saved_queries.json"
+    store = SavedQueryStore(sq_path)
+    assert store.list_all() == []
+
+    q1 = store.save(
+        SavedQuery(
+            id="",
+            name="Paid orders",
+            sql="SELECT * FROM orders WHERE status = :status",
+            tags=["Reports", "  sales ", "reports"],
+            dialect="SQLite",
+            description="Orders by status",
+        )
+    )
+    assert stat.S_IMODE(sq_path.stat().st_mode) == 0o600
+    assert q1.id
+    assert q1.tags == ["reports", "sales"]
+    assert q1.dialect == "sqlite"
+    assert q1.updated_at
+
+    q2 = store.save(
+        SavedQuery(
+            id="fixed-id",
+            name="Alpha query",
+            sql="SELECT 1",
+            tags=["util"],
+            dialect="invalid-dialect",
+        )
+    )
+    assert q2.dialect == ""
+    listed = store.list_all()
+    assert [q.id for q in listed] == [q2.id, q1.id]
+
+    updated = store.save(
+        SavedQuery(
+            id=q1.id,
+            name="Paid orders v2",
+            sql="SELECT id FROM orders WHERE status = :status",
+            tags=["finance"],
+            dialect="postgresql",
+        )
+    )
+    assert updated.id == q1.id
+    assert store.get(q1.id) == updated
+
+    with pytest.raises(ValueError, match="name"):
+        store.save(SavedQuery(id="", name="   ", sql="SELECT 1"))
+    with pytest.raises(ValueError, match="SQL"):
+        store.save(SavedQuery(id="", name="Empty", sql="  "))
+
+    assert store.delete(q2.id) is True
+    assert store.delete("missing") is False
+    assert [q.id for q in store.list_all()] == [q1.id]
+
+    sq_path.write_text("{corrupt", encoding="utf-8")
+    assert store.list_all() == []

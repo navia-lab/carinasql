@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -269,3 +270,134 @@ class HistoryStore:
         }
         write_json_atomic(self.path, payload)
         return [e.sql for e in entries]
+
+
+_VALID_SAVED_QUERY_DIALECTS = frozenset({"", "sqlite", "postgresql", "mysql"})
+
+
+def _normalize_tags(raw: object) -> list[str]:
+    if isinstance(raw, str):
+        items: list[object] = raw.split(",")
+    elif isinstance(raw, list):
+        items = raw
+    else:
+        return []
+    seen: set[str] = set()
+    tags: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        tag = item.strip().lower()
+        if not tag or tag in seen:
+            continue
+        seen.add(tag)
+        tags.append(tag)
+    return tags
+
+
+@dataclass(slots=True)
+class SavedQuery:
+    """Reusable named SQL query or snippet persisted across sessions."""
+
+    id: str
+    name: str
+    sql: str
+    tags: list[str] = field(default_factory=list)
+    dialect: str = ""
+    description: str = ""
+    updated_at: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, object]) -> SavedQuery | None:
+        qid = str(data.get("id") or "").strip()
+        name = str(data.get("name") or "").strip()
+        sql = str(data.get("sql") or "")
+        if not qid or not name or not sql.strip():
+            return None
+        dialect = str(data.get("dialect") or "").strip().lower()
+        if dialect not in _VALID_SAVED_QUERY_DIALECTS:
+            dialect = ""
+        return cls(
+            id=qid,
+            name=name,
+            sql=sql,
+            tags=_normalize_tags(data.get("tags", [])),
+            dialect=dialect,
+            description=str(data.get("description") or "").strip(),
+            updated_at=str(data.get("updated_at") or "").strip(),
+        )
+
+
+class SavedQueryStore:
+    """JSON-backed store for named saved SQL queries and snippets."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+
+    def _load_all(self) -> list[SavedQuery]:
+        if not self.path.exists():
+            return []
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return []
+        if not isinstance(raw, list):
+            return []
+        items: list[SavedQuery] = []
+        for entry in raw:
+            if isinstance(entry, dict):
+                parsed = SavedQuery.from_dict(entry)
+                if parsed is not None:
+                    items.append(parsed)
+        return items
+
+    def _write_all(self, queries: list[SavedQuery]) -> None:
+        write_json_atomic(self.path, [q.to_dict() for q in queries])
+
+    def list_all(self) -> list[SavedQuery]:
+        items = self._load_all()
+        items.sort(key=lambda q: q.name.lower())
+        items.sort(key=lambda q: q.updated_at, reverse=True)
+        return items
+
+    def get(self, query_id: str) -> SavedQuery | None:
+        for item in self._load_all():
+            if item.id == query_id:
+                return item
+        return None
+
+    def save(self, query: SavedQuery) -> SavedQuery:
+        name = query.name.strip()
+        if not name:
+            raise ValueError("Query name cannot be empty.")
+        if not query.sql.strip():
+            raise ValueError("SQL cannot be empty.")
+        dialect = query.dialect.strip().lower()
+        if dialect not in _VALID_SAVED_QUERY_DIALECTS:
+            dialect = ""
+        qid = query.id.strip() or uuid.uuid4().hex[:12]
+        updated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        saved = SavedQuery(
+            id=qid,
+            name=name,
+            sql=query.sql,
+            tags=_normalize_tags(query.tags),
+            dialect=dialect,
+            description=query.description.strip(),
+            updated_at=updated_at,
+        )
+        items = [item for item in self._load_all() if item.id != qid]
+        items.append(saved)
+        self._write_all(items)
+        return saved
+
+    def delete(self, query_id: str) -> bool:
+        items = self._load_all()
+        remaining = [item for item in items if item.id != query_id]
+        if len(remaining) == len(items):
+            return False
+        self._write_all(remaining)
+        return True

@@ -27,7 +27,9 @@
 
 ## SQL Editor & Autocomplete
 
-- Multi-statement SQL execution (`;`-separated) with multiple result sets (`[` / `]` switcher), configurable row fetch limit (`Alt+L`: `1000` / `5000` / `10000` / unlimited), run-statement-at-cursor (`F9` / `Alt+Enter`), query cancellation (`Alt+C`: SQLite `interrupt()`, psycopg `cancel_safe()`/`cancel()`, MySQL `KILL QUERY`), dialect-aware `EXPLAIN` (`F8` / `Alt+E`), `sqlglot` SQL formatting (`Alt+F`), and open/save `.sql` scripts.
+- Multi-statement SQL execution (`;`-separated) with multiple result sets (`[` / `]` switcher), configurable row fetch limit (`Alt+L`: `1000` / `5000` / `10000` / unlimited), named parameter binding (`:param` prompt with type coercion, `NULL` toggles, live SQL preview, and remembered values), run-statement-at-cursor (`F9` / `Alt+Enter`), query cancellation (`Alt+C`: SQLite `interrupt()`, psycopg `cancel_safe()`/`cancel()`, MySQL `KILL QUERY`), dialect-aware `EXPLAIN` (`F8` / `Alt+E`), `sqlglot` SQL formatting (`Alt+F`), and open/save `.sql` scripts.
+- Local case-insensitive result filtering on query grids (`/` with `shown/total` count) and row clipboard copy (`Y`) in `TSV`, `CSV`, `JSON`, and dialect-quoted `SQL INSERT` formats on both query and table grids (reflecting staged cell edits on table tabs).
+- Saved queries / snippets library (`Alt+Q` to browse/manage, `Alt+S` to save) stored in `saved_queries.json` (mode `0600`) with tags, dialect metadata, descriptions, parameter detection, and `Replace`/`Insert`/`New Tab` load modes.
 - Per-tab manual transaction mode (`Alt+T` toggle, `Alt+M` commit, `Alt+R` rollback) with isolated database sessions, uncommitted/aborted transaction indicators, PostgreSQL aborted-transaction recovery guidance, and confirmation prompts before closing tabs, switching databases, disconnecting, or quitting.
 - SQL syntax highlighting via `tree-sitter` and `tree-sitter-sql`, plus `sqlglot`-backed schema-aware autocomplete (multi-line clauses, comment/string suppression, CTEs, derived subqueries, and FK `JOIN ... ON` predicates).
 
@@ -36,4 +38,4 @@
 - Import CSV files into tables via a mapping/preview modal (`I` or sidebar `Import CSV...`) with delimiter auto-detection, header toggle, empty-to-`NULL` handling, dialect-aware type coercion, batched parameterized inserts in one transaction, cancellation, and rollback on failure.
 - Execute multi-statement `.sql` script files by streaming directly from disk (`Alt+X` or sidebar `Run SQL Script...`) with live statement/byte progress, `Alt+C` cancellation, statement-index error reporting, and single-transaction or per-statement commit modes.
 - Export table tabs (full matching dataset or active page) and query result sets (including streaming full export when truncated) in CSV, JSON, and SQL `INSERT INTO` formats.
-- Connection profile storage in the platform config directory (`connections.json`, mode `0600`), workspace session restoration including pane sizes (`workspace.json`), and per-connection SQL history (`history.json`).
+- Connection profile storage in the platform config directory (`connections.json`, mode `0600`), workspace session restoration including pane sizes (`workspace.json`), per-connection SQL history (`history.json`), and named saved queries (`saved_queries.json`).

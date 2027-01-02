@@ -10,13 +10,14 @@ import re
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
 from carinasql.config import ConnectionProfile
+from carinasql.sql_params import bind_sql_parameters
 from carinasql.sql_script import (
     DDL_STATEMENT_RE,
     iter_sql_statements,
@@ -140,6 +141,7 @@ class ResultSet:
     label: str = ""
     truncated: bool = False
     statement_sql: str = ""
+    statement_params: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -660,6 +662,7 @@ class DatabaseDriver(ABC):
         *,
         batch_size: int = 1000,
         autocommit: bool = True,
+        params: Mapping[str, Any] | None = None,
     ) -> int:
         """Stream all rows returned by a single SQL query into writer."""
         batch_size = max(1, batch_size)
@@ -669,8 +672,20 @@ class DatabaseDriver(ABC):
             try:
                 if self._cancel_requested.is_set():
                     raise QueryCancelledError("Export cancelled.")
+                if params is not None:
+                    try:
+                        exec_sql, bound_values = bind_sql_parameters(
+                            sql, params, dialect=self.dialect
+                        )
+                    except ValueError as exc:
+                        raise DatabaseError(str(exc)) from exc
+                else:
+                    exec_sql, bound_values = sql, []
                 with self._stream_cursor(conn, sql=sql, batch_size=batch_size) as cur:
-                    cur.execute(sql)
+                    if bound_values:
+                        cur.execute(exec_sql, bound_values)
+                    else:
+                        cur.execute(sql)
                     if cur.description is None:
                         raise DatabaseError("Query did not return tabular rows.")
                     columns = [self._desc_name(d) for d in cur.description]
@@ -747,6 +762,7 @@ class DatabaseDriver(ABC):
         *,
         row_limit: int | None = DEFAULT_QUERY_ROW_LIMIT,
         autocommit: bool = True,
+        params: Mapping[str, Any] | None = None,
     ) -> QueryResult:
         """Execute one or more semicolon-separated SQL statements."""
         statements = [stmt for _, _, stmt in split_sql_statements(sql, dialect=self.dialect)]
@@ -769,8 +785,19 @@ class DatabaseDriver(ABC):
                             self._rollback_quietly()
                         raise QueryCancelledError("Query cancelled.")
                     try:
+                        if params is not None:
+                            bound_sql, bound_values = bind_sql_parameters(
+                                statement, params, dialect=self.dialect
+                            )
+                            stmt_params = dict(params) if bound_values else None
+                        else:
+                            bound_sql, bound_values = statement, []
+                            stmt_params = None
                         with self._cursor(conn) as cur:
-                            cur.execute(statement)
+                            if bound_values:
+                                cur.execute(bound_sql, bound_values)
+                            else:
+                                cur.execute(statement)
                             nextset = getattr(cur, "nextset", None)
                             while True:
                                 if cur.description is not None:
@@ -791,6 +818,7 @@ class DatabaseDriver(ABC):
                                             label=f"Result {len(result_sets) + 1}",
                                             truncated=rs_truncated,
                                             statement_sql=statement,
+                                            statement_params=stmt_params,
                                         )
                                     )
                                 else:
