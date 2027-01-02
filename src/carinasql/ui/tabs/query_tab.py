@@ -31,6 +31,7 @@ from carinasql.db import (
     TransactionState,
 )
 from carinasql.sql_complete import SchemaCatalog, get_completions
+from carinasql.sql_params import ParamInputState, extract_sql_parameters
 from carinasql.sql_script import (
     DDL_STATEMENT_RE,
     build_explain_statement,
@@ -45,24 +46,33 @@ from carinasql.state import (
     MIN_QUERY_EDITOR_PERCENT,
     HistoryEntry,
     HistoryStore,
+    SavedQuery,
+    SavedQueryStore,
 )
 from carinasql.ui.helpers import (
+    RowCopyFormat,
     copy_cell_value,
+    copy_row_values,
     detect_sql_language,
     export_rows,
     format_cell,
     format_env_tags,
     prompt_export,
-    selected_grid_cell,
+    raw_cell_text,
 )
 from carinasql.ui.modals import (
     CellDetailModal,
+    CopyRowModal,
     ExportConfig,
     FilePathModal,
     HistorySelection,
     QueryHistoryModal,
+    QueryParamsModal,
     RunScriptConfig,
     RunScriptModal,
+    SavedQueriesModal,
+    SavedQuerySelection,
+    SaveQueryModal,
     TransactionPromptModal,
 )
 from carinasql.ui.splitter import PaneSplitter
@@ -224,12 +234,16 @@ class QueryTabPane(TabPane):
         Binding("alt+up", "history_prev", "Prev query", show=False, priority=True),
         Binding("alt+down", "history_next", "Next query", show=False, priority=True),
         Binding("alt+h", "open_history", "History", priority=True),
+        Binding("alt+s", "save_query", "Save Snippet", show=False, priority=True),
         Binding("ctrl+up", "resize_editor(-5)", "Shrink Editor", show=False, priority=True),
         Binding("ctrl+down", "resize_editor(5)", "Grow Editor", show=False, priority=True),
+        Binding("slash", "focus_result_filter", "Filter", show=False),
+        Binding("c", "clear_result_filter", "Clear Filter", show=False),
         Binding("[", "prev_result_set", "Prev Set", show=False),
         Binding("]", "next_result_set", "Next Set", show=False),
         Binding("v", "view_cell", "View", show=False),
         Binding("y", "copy_cell", "Copy", show=False),
+        Binding("Y", "copy_row", "Copy Row", show=False),
         Binding("x", "export_data", "Export", show=False),
     ]
 
@@ -243,6 +257,7 @@ class QueryTabPane(TabPane):
         database: str = "",
         initial_sql: str = "",
         history_store: HistoryStore | None = None,
+        saved_query_store: SavedQueryStore | None = None,
         catalog_provider: Callable[[], SchemaCatalog] | None = None,
         on_state_changed: Callable[[], None] | None = None,
         on_schema_changed: Callable[[], None] | None = None,
@@ -264,6 +279,7 @@ class QueryTabPane(TabPane):
         self._pending_schema_refresh: bool = False
         self._initial_sql = initial_sql
         self._history_store = history_store
+        self._saved_query_store = saved_query_store
         self._catalog_provider = catalog_provider
         self._on_state_changed = on_state_changed
         self._on_schema_changed = on_schema_changed
@@ -288,6 +304,9 @@ class QueryTabPane(TabPane):
         self._popup = AutocompletePopup(self, ".sql-autocomplete", include_detail=True)
         self._file_path: Path | None = None
         self._row_limit: int = DEFAULT_QUERY_ROW_LIMIT
+        self._last_param_inputs: dict[str, ParamInputState] = {}
+        self._result_filter_text: str = ""
+        self._filtered_row_indices: list[int] = []
 
     def compose(self) -> ComposeResult:
         sql_lang = detect_sql_language()
@@ -340,6 +359,13 @@ class QueryTabPane(TabPane):
                 yield Static("Ready", classes="query-status")
                 yield Button("Auto:ON", classes="btn-autocommit")
                 yield Button(self._row_limit_label(), classes="btn-row-limit")
+            with Horizontal(classes="result-filter-bar hidden"):
+                yield Input(
+                    placeholder="Filter results (Esc: close, Ctrl+L: clear)...",
+                    classes="result-filter-input",
+                )
+                yield Static("", classes="result-filter-count")
+                yield Button("Clear", classes="btn-result-filter-clear")
             yield DataTable(cursor_type="cell", zebra_stripes=True, classes="query-grid")
             popup = OptionList(classes="sql-autocomplete")
             popup.can_focus = False
@@ -655,10 +681,12 @@ class QueryTabPane(TabPane):
         self.query_one(".query-editor", TextArea).focus()
 
     def focus_regions(self) -> list[Widget]:
-        return [
-            self.query_one(".query-editor", TextArea),
-            self.query_one(".query-grid", DataTable),
-        ]
+        regions: list[Widget] = [self.query_one(".query-editor", TextArea)]
+        filter_bar = self.query_one(".result-filter-bar", Horizontal)
+        if not filter_bar.has_class("hidden"):
+            regions.append(self.query_one(".result-filter-input", Input))
+        regions.append(self.query_one(".query-grid", DataTable))
+        return regions
 
     def _notify_state_changed(self) -> None:
         if self._on_state_changed is not None:
@@ -756,15 +784,51 @@ class QueryTabPane(TabPane):
         *,
         record_history: bool = True,
         status_prefix: str = "",
+        params: dict[str, Any] | None = None,
     ) -> None:
         if self._query_running:
             self.notify("Query is already running. Press Alt+C to cancel.", severity="warning")
             return
+        sql = sql_override.strip() if sql_override is not None else self.get_sql_to_run()
+        if not sql:
+            self.query_one(".query-status", Static).update("Empty query.")
+            return
+        if params is None:
+            param_names = extract_sql_parameters(sql, dialect=self.driver.dialect)
+            if param_names:
+                def _on_params(
+                    result: tuple[dict[str, Any], dict[str, ParamInputState]] | None,
+                ) -> None:
+                    if result is None:
+                        return
+                    bound_params, saved_states = result
+                    self._last_param_inputs.update(saved_states)
+                    self.run_worker(
+                        self.execute_current_query(
+                            sql_override=sql,
+                            record_history=record_history,
+                            status_prefix=status_prefix,
+                            params=bound_params,
+                        ),
+                        exclusive=False,
+                    )
+
+                self.app.push_screen(
+                    QueryParamsModal(
+                        param_names,
+                        sql=sql,
+                        dialect=self.driver.dialect,
+                        initial_states=self._last_param_inputs,
+                    ),
+                    _on_params,
+                )
+                return
         self.run_worker(
             self.execute_current_query(
-                sql_override=sql_override,
+                sql_override=sql,
                 record_history=record_history,
                 status_prefix=status_prefix,
+                params=params,
             ),
             exclusive=False,
         )
@@ -869,19 +933,40 @@ class QueryTabPane(TabPane):
             buttons.append(Button(label, name=str(idx), classes=classes))
         await container.mount(*buttons)
 
-    def select_result_set(self, index: int) -> None:
-        if not (0 <= index < len(self._result_sets)):
+    def _reset_result_filter(self, *, hide: bool = True) -> None:
+        self._result_filter_text = ""
+        if not self.is_mounted:
             return
-        self._active_result_index = index
-        rs = self._result_sets[index]
-        self.columns = rs.columns
-        self.raw_rows = rs.rows
+        inp = self.query_one(".result-filter-input", Input)
+        with self.prevent(Input.Changed):
+            inp.value = ""
+        self.query_one(".result-filter-count", Static).update("")
+        if hide:
+            self.query_one(".result-filter-bar", Horizontal).add_class("hidden")
+
+    def _render_grid_rows(self) -> None:
         grid = self.query_one(".query-grid", DataTable)
-        grid.clear(columns=True)
-        for col_idx, col in enumerate(rs.columns):
-            grid.add_column(Text(col), key=str(col_idx))
+        grid.clear(columns=False)
+        needle = self._result_filter_text.strip().lower()
+        if needle:
+            matched: list[int] = []
+            for idx, row in enumerate(self.raw_rows):
+                if any(
+                    ("null" if v is None else raw_cell_text(v).lower()).find(needle) != -1
+                    for v in row
+                ):
+                    matched.append(idx)
+            self._filtered_row_indices = matched
+            self.query_one(".result-filter-count", Static).update(
+                Text(f"{len(matched)}/{len(self.raw_rows)}")
+            )
+        else:
+            self._filtered_row_indices = list(range(len(self.raw_rows)))
+            self.query_one(".result-filter-count", Static).update("")
+
         null_style = self.get_component_rich_style("query--cell-null", partial=True)
-        for row_idx, row in enumerate(rs.rows):
+        for row_idx in self._filtered_row_indices:
+            row = self.raw_rows[row_idx]
             grid.add_row(
                 *(
                     Text("NULL", style=null_style) if v is None else Text(format_cell(v))
@@ -889,6 +974,76 @@ class QueryTabPane(TabPane):
                 ),
                 key=str(row_idx),
             )
+
+    def _apply_result_filter(self, text: str) -> None:
+        self._result_filter_text = text
+        if self.columns:
+            self._render_grid_rows()
+        else:
+            self._filtered_row_indices = []
+            self.query_one(".result-filter-count", Static).update("")
+
+    def open_result_filter(self) -> None:
+        if not self.columns:
+            self.notify("No query results to filter.", severity="warning")
+            return
+        self.hide_completion()
+        self.query_one(".result-filter-bar", Horizontal).remove_class("hidden")
+        self.query_one(".result-filter-input", Input).focus()
+
+    def clear_result_filter(self, *, hide: bool = True) -> None:
+        had_filter = bool(self._result_filter_text)
+        self._reset_result_filter(hide=hide)
+        if had_filter and self.columns:
+            self._render_grid_rows()
+
+    def action_focus_result_filter(self) -> None:
+        if isinstance(self.app.focused, (TextArea, Input)):
+            return
+        self.open_result_filter()
+
+    def action_clear_result_filter(self) -> None:
+        if isinstance(self.app.focused, (TextArea, Input)):
+            return
+        if self._result_filter_text:
+            self.clear_result_filter(hide=True)
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.has_class("result-filter-input"):
+            self._apply_result_filter(event.value)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.has_class("result-filter-input"):
+            self.query_one(".query-grid", DataTable).focus()
+
+    def on_key(self, event: events.Key) -> None:
+        if not self.is_mounted:
+            return
+        filter_inp = self.query_one(".result-filter-input", Input)
+        if self.app.focused is filter_inp:
+            if event.key == "escape":
+                event.stop()
+                event.prevent_default()
+                self.clear_result_filter(hide=True)
+                self.query_one(".query-grid", DataTable).focus()
+            elif event.key == "ctrl+l":
+                event.stop()
+                event.prevent_default()
+                filter_inp.value = ""
+
+    def select_result_set(self, index: int) -> None:
+        if not (0 <= index < len(self._result_sets)):
+            return
+        self._active_result_index = index
+        rs = self._result_sets[index]
+        self.columns = rs.columns
+        self.raw_rows = rs.rows
+        self._reset_result_filter(hide=True)
+        grid = self.query_one(".query-grid", DataTable)
+        grid.clear(columns=True)
+        for col_idx, col in enumerate(rs.columns):
+            grid.add_column(Text(col), key=str(col_idx))
+        self._render_grid_rows()
         for btn in self.query(".btn-result-set"):
             if btn.name == str(index):
                 btn.add_class("btn-result-active")
@@ -915,6 +1070,7 @@ class QueryTabPane(TabPane):
         *,
         record_history: bool = True,
         status_prefix: str = "",
+        params: dict[str, Any] | None = None,
     ) -> None:
         if self._query_running:
             self.notify("Query is already running. Press Alt+C to cancel.", severity="warning")
@@ -949,6 +1105,7 @@ class QueryTabPane(TabPane):
                     sql,
                     row_limit=self._row_limit,
                     autocommit=self._autocommit,
+                    params=params,
                 )
             )
         except QueryCancelledError:
@@ -976,6 +1133,8 @@ class QueryTabPane(TabPane):
                 await self._render_result_tabs()
                 self.columns = []
                 self.raw_rows = []
+                self._filtered_row_indices = []
+                self._reset_result_filter(hide=True)
                 grid.clear(columns=True)
                 self._sync_transaction_ui()
             return
@@ -1000,6 +1159,8 @@ class QueryTabPane(TabPane):
             grid.clear(columns=True)
             self.columns = []
             self.raw_rows = []
+            self._filtered_row_indices = []
+            self._reset_result_filter(hide=True)
 
         self._sync_transaction_ui()
         has_ddl = _contains_ddl(sql, self.driver.dialect)
@@ -1069,10 +1230,88 @@ class QueryTabPane(TabPane):
 
         self.app.push_screen(QueryHistoryModal(entries), _on_picked)
 
-    def _selected_cell(self) -> tuple[str, Any] | None:
-        return selected_grid_cell(
-            self.query_one(".query-grid", DataTable), self.columns, self.raw_rows
+    def open_save_query(self) -> None:
+        if self._saved_query_store is None:
+            self.notify("Saved query storage is not available.", severity="warning")
+            return
+        sql = self.get_sql_to_run() or self.current_sql()
+        self.hide_completion()
+
+        def _on_saved(saved: SavedQuery | None) -> None:
+            if saved is None or self._saved_query_store is None:
+                return
+            try:
+                stored = self._saved_query_store.save(saved)
+            except (OSError, ValueError) as exc:
+                self.notify(f"Save failed: {exc}", severity="error")
+                return
+            self.notify(f"Saved query: {stored.name}")
+
+        self.app.push_screen(
+            SaveQueryModal(initial_sql=sql, default_dialect=self.driver.dialect),
+            _on_saved,
         )
+
+    def action_save_query(self) -> None:
+        self.open_save_query()
+
+    def open_saved_queries(self) -> None:
+        if self._saved_query_store is None:
+            self.notify("Saved query storage is not available.", severity="warning")
+            return
+        self.hide_completion()
+
+        def _on_picked(selection: SavedQuerySelection | None) -> None:
+            if selection is None:
+                return
+            if selection.mode == "new_tab":
+                if self._on_open_new_query_tab is not None:
+                    self._on_open_new_query_tab(
+                        self.connection_id, selection.query.sql, self.database
+                    )
+                return
+            editor = self.query_one(".query-editor", TextArea)
+            if selection.mode == "insert":
+                start, end = sorted((editor.selection.start, editor.selection.end))
+                editor.replace(selection.query.sql, start, end)
+            else:
+                editor.load_text(selection.query.sql)
+            editor.focus()
+            self._notify_state_changed()
+
+        self.app.push_screen(
+            SavedQueriesModal(
+                self._saved_query_store,
+                active_dialect=self.driver.dialect,
+                allow_editor_actions=True,
+            ),
+            _on_picked,
+        )
+
+    def _selected_row_index(self) -> int | None:
+        grid = self.query_one(".query-grid", DataTable)
+        display_idx = grid.cursor_row
+        if display_idx < 0 or display_idx >= len(self._filtered_row_indices):
+            return None
+        row_idx = self._filtered_row_indices[display_idx]
+        if row_idx < 0 or row_idx >= len(self.raw_rows):
+            return None
+        return row_idx
+
+    def _selected_cell(self) -> tuple[str, Any] | None:
+        row_idx = self._selected_row_index()
+        if row_idx is None:
+            return None
+        col_idx = self.query_one(".query-grid", DataTable).cursor_column
+        if col_idx < 0 or col_idx >= len(self.columns):
+            return None
+        return self.columns[col_idx], self.raw_rows[row_idx][col_idx]
+
+    def _selected_row(self) -> tuple[Any, ...] | None:
+        row_idx = self._selected_row_index()
+        if row_idx is None:
+            return None
+        return tuple(self.raw_rows[row_idx])
 
     def open_view_selected_cell(self) -> None:
         cell = self._selected_cell()
@@ -1084,6 +1323,27 @@ class QueryTabPane(TabPane):
         if cell is not None:
             copy_cell_value(self, cell[1])
 
+    def open_copy_selected_row(self) -> None:
+        row = self._selected_row()
+        if row is None or not self.columns:
+            self.notify("No row selected to copy.", severity="warning")
+            return
+        cols = list(self.columns)
+
+        def _on_fmt(fmt: RowCopyFormat | None) -> None:
+            if fmt is None:
+                return
+            copy_row_values(
+                self,
+                cols,
+                row,
+                fmt=fmt,
+                dialect=self.driver.dialect,
+                table="query_result",
+            )
+
+        self.app.push_screen(CopyRowModal(), _on_fmt)
+
     def action_view_cell(self) -> None:
         if isinstance(self.app.focused, (TextArea, Input)):
             return
@@ -1093,6 +1353,11 @@ class QueryTabPane(TabPane):
         if isinstance(self.app.focused, (TextArea, Input)):
             return
         self.copy_selected_cell()
+
+    def action_copy_row(self) -> None:
+        if isinstance(self.app.focused, (TextArea, Input)):
+            return
+        self.open_copy_selected_row()
 
     def action_open_sql_file(self) -> None:
         default_path = self._file_path or (Path.cwd() / "query.sql")
@@ -1332,6 +1597,7 @@ class QueryTabPane(TabPane):
                     active_rs.statement_sql,
                     _writer,
                     autocommit=self._autocommit,
+                    params=active_rs.statement_params,
                 )
             except QueryCancelledError:
                 if self.is_mounted:
@@ -1400,8 +1666,13 @@ class QueryTabPane(TabPane):
             self.query_one(".query-status", Static).update("Ready")
             self.columns = []
             self.raw_rows = []
+            self._filtered_row_indices = []
+            self._reset_result_filter(hide=True)
             editor.focus()
             self._notify_state_changed()
+        elif btn.has_class("btn-result-filter-clear"):
+            self.clear_result_filter(hide=False)
+            self.query_one(".result-filter-input", Input).focus()
         elif btn.has_class("btn-export"):
             self.open_export()
         elif btn.has_class("btn-row-limit"):

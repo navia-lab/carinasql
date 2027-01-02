@@ -7,6 +7,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import importlib.util
+import io
 import json
 import math
 import os
@@ -59,6 +60,7 @@ def format_cell(value: Any, max_len: int = 120) -> str:
 
 
 ExportFormat = Literal["csv", "json", "sql"]
+RowCopyFormat = Literal["tsv", "csv", "json", "sql"]
 _ENV_SHORT_LABELS: dict[str, tuple[str, str]] = {
     "development": ("[DEV]", "env-dev"),
     "staging": ("[STG]", "env-stg"),
@@ -312,6 +314,78 @@ def format_full_cell(value: Any) -> tuple[str, str | None]:
                 return json.dumps(parsed, indent=2, ensure_ascii=False), "json"
         return value, None
     return str(value), None
+
+
+def selected_grid_row(
+    grid: DataTable,
+    rows: Sequence[Sequence[Any]],
+) -> tuple[Any, ...] | None:
+    """Return the raw row tuple currently highlighted in DataTable."""
+    if not rows:
+        return None
+    row_idx = grid.cursor_row
+    if row_idx < 0 or row_idx >= len(rows):
+        return None
+    return tuple(rows[row_idx])
+
+
+def format_row_for_clipboard(
+    columns: Sequence[str],
+    row: Sequence[Any],
+    *,
+    fmt: RowCopyFormat,
+    dialect: str = "sqlite",
+    table: str = "query_result",
+    schema: str | None = None,
+) -> str:
+    """Serialize a single row as TSV, CSV, JSON object, or dialect-quoted SQL INSERT."""
+    if fmt == "tsv":
+        buf = io.StringIO()
+        csv.writer(buf, delimiter="\t", lineterminator="").writerow(
+            [_csv_value(val) for val in row]
+        )
+        return buf.getvalue()
+    if fmt == "csv":
+        buf = io.StringIO()
+        csv.writer(buf, lineterminator="").writerow([_csv_value(val) for val in row])
+        return buf.getvalue()
+    if fmt == "json":
+        keys = _unique_json_keys(columns)
+        record = {key: _json_value(val) for key, val in zip(keys, row, strict=True)}
+        return json.dumps(record, indent=2, ensure_ascii=False, allow_nan=False)
+    if fmt == "sql":
+        target = qualify_table(schema, table, dialect)
+        col_list = ", ".join(quote_ident(col, dialect) for col in columns)
+        vals = ", ".join(format_sql_export_literal(val, dialect) for val in row)
+        return f"INSERT INTO {target} ({col_list}) VALUES ({vals});"
+    raise ValueError(f"Unsupported row copy format: {fmt!r}")
+
+
+def copy_row_values(
+    widget: Widget,
+    columns: Sequence[str],
+    row: Sequence[Any],
+    *,
+    fmt: RowCopyFormat,
+    dialect: str = "sqlite",
+    table: str = "query_result",
+    schema: str | None = None,
+) -> None:
+    """Copy a serialized row to the system clipboard."""
+    try:
+        payload = format_row_for_clipboard(
+            columns,
+            row,
+            fmt=fmt,
+            dialect=dialect,
+            table=table,
+            schema=schema,
+        )
+    except ValueError as exc:
+        widget.notify(f"Copy row failed: {exc}", severity="error")
+        return
+    widget.app.copy_to_clipboard(payload)
+    widget.notify(f"Copied row ({fmt.upper()}) to clipboard.")
 
 
 def copy_cell_value(widget: Widget, value: Any) -> None:

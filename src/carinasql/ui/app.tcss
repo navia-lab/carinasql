@@ -1508,3 +1508,98 @@ ModalScreen {
 #palette-list {
     height: 16;
 }
+
+.result-filter-bar {
+    height: 3;
+    padding: 0 1;
+    align: left middle;
+    background: $surface;
+    border-bottom: solid $border;
+}
+
+.result-filter-input {
+    width: 1fr;
+    margin-right: 1;
+}
+
+.result-filter-count {
+    width: auto;
+    min-width: 6;
+    color: $text-muted;
+    text-align: right;
+    padding: 0 1;
+}
+
+.btn-result-filter-clear,
+.btn-result-filter-clear.-style-default,
+.btn-result-filter-clear.-style-flat {
+    width: auto;
+    min-width: 0;
+    padding: 0 1;
+}
+
+#param-fields {
+    max-height: 16;
+    overflow-y: auto;
+    scrollbar-size: 1 1;
+    margin-bottom: 1;
+}
+
+.param-field-header {
+    height: 1;
+    width: 1fr;
+    align: left middle;
+    margin-top: 1;
+}
+
+.param-field-label {
+    width: 1fr;
+    height: 1;
+    overflow-x: hidden;
+    text-overflow: ellipsis;
+}
+
+.param-null-cb {
+    margin: 0 1 0 1;
+}
+
+.param-kind-btn,
+.param-kind-btn.-style-default,
+.param-kind-btn.-style-flat {
+    height: 1;
+    min-width: 7;
+    padding: 0 1;
+}
+
+#param-preview {
+    max-height: 6;
+}
+
+#sq-sql {
+    height: 7;
+    background: $bg;
+    border: round $border;
+}
+
+.modal-saved-queries #saved-queries-list {
+    height: 6;
+}
+
+#saved-queries-meta {
+    margin-top: 0;
+    margin-bottom: 0;
+}
+
+#saved-queries-preview {
+    height: 6;
+    background: $bg;
+    border: round $border;
+}
+
+.modal-saved-queries .modal-buttons Button,
+.modal-saved-queries .modal-buttons Button.-style-default,
+.modal-saved-queries .modal-buttons Button.-style-flat {
+    width: auto;
+    min-width: 0;
+    padding: 0 1;
+}

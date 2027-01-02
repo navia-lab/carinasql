@@ -59,6 +59,11 @@
 | `Tab` / `Ctrl+Space` | Open or cycle SQL autocomplete (`Shift+Tab` / `Up`/`Down` move, `Enter` accept, `Esc` close) |
 | `Alt+Up` / `Alt+Down` | Navigate persisted query history |
 | `Alt+H` | Open filterable query history dialog |
+| `Alt+Q` | Open saved queries / snippets browser (also available globally) |
+| `Alt+S` | Save selection or editor SQL as a named snippet |
+| `/` (query grid) | Open and focus local result filter bar (`Enter` grid, `Ctrl+L` clear, `Esc` clear and hide) |
+| `c` (query grid) | Clear active local result filter |
+| `v` / `y` / `Y` (query grid) | View full cell value / copy cell / copy row (`TSV`, `CSV`, `JSON`, `SQL INSERT`) |
 
 ## Table Tab
 
@@ -77,7 +82,7 @@
 | `a` (`Columns`/`Indexes`/`FKs`) | Open Table Designer (`Alter Table`) on the active metadata sub-tab |
 | `Ctrl+S` / `u` (table tab) | Commit staged changes atomically / revert staged changes |
 | `g` | Follow foreign key to filtered target table tab |
-| `v` / `y` | View full cell value / copy cell to clipboard |
+| `v` / `y` / `Y` | View full cell value / copy cell / copy row (`TSV`, `CSV`, `JSON`, `SQL INSERT`) |
 | `I` | Import CSV file into the active table |
 | `x` | Export rows/results to CSV, JSON, or SQL `INSERT INTO` |
 | `1` .. `5` | Switch table sub-tabs (`Data`, `Columns`, `Indexes`, `Foreign Keys`, `DDL`) |

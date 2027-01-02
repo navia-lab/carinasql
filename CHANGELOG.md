@@ -5,6 +5,12 @@ This project follows ZeroVer (`0.<minor>.<patch>`): the major version remains `0
 
 ## [Unreleased]
 
+### Added
+
+- Named SQL parameter (`:param`) support via `src/carinasql/sql_params.py` (dialect-aware scanning outside quotes/comments/`::` casts/dollar-quoted blocks, placeholder binding with literal `%` escaping on PostgreSQL/MySQL, preview rendering, and type coercion), `DatabaseDriver.execute_query()` / `export_query()` `params` support with `ResultSet.statement_params` for truncated streaming exports, `QueryParamsModal` (`Auto`/`Text`/`Int`/`Float`/`Bool`, `NULL` toggle, live SQL preview, per-tab remembered inputs, and `EXPLAIN` support), and PostgreSQL `format_sql()` preservation of `:name` placeholders.
+- Saved queries / snippets persistence (`SavedQuery` and `SavedQueryStore` in `saved_queries.json`, mode `0600`), `SaveQueryModal` (`Alt+S`), and `SavedQueriesModal` (`Alt+Q`, global and per-query-tab) with filtering, SQL preview, detected `:param` metadata, CRUD (`New`/`Edit`/`Delete`), and `Replace`/`Insert`/`New Tab` load modes.
+- Result grid quick actions: local case-insensitive result filter bar on `QueryTabPane` (`/` open, `shown/total` counter, `Enter`/`Ctrl+L`/`Esc`/`c`, cursor remapping via `_filtered_row_indices` for `v`/`y`/`Y`) and row clipboard copy (`Y`, `CopyRowModal`, `TSV`/`CSV`/`JSON`/`SQL INSERT`) on both `QueryTabPane` and `TableTabPane` (reflecting staged edits on `Data`).
+
 ## [0.3.0] - 2027-01-02
 
 ### Added

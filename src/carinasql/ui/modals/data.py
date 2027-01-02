@@ -16,6 +16,7 @@ from textual.widgets import Button, Checkbox, Input, Label, Static, TextArea
 from carinasql.db import ColumnInfo, DatabaseDriver, DatabaseError, ForeignKeyInfo
 from carinasql.sql_utils import build_insert_statement, build_row_update_statement
 from carinasql.ui.helpers import (
+    RowCopyFormat,
     detect_sql_language,
     detect_textarea_language,
     format_cell,
@@ -75,6 +76,35 @@ def _supports_multiline_toggle(col: ColumnInfo) -> bool:
     if not dtype_low:
         return True
     return any(token in dtype_low for token in _MULTILINE_TOGGLE_TYPES)
+
+
+class CopyRowModal(_FilterListModal[RowCopyFormat]):
+    """Dialog choosing a clipboard serialization format for the selected row."""
+
+    filter_id = "copy-row-filter"
+    filter_placeholder = "Filter formats..."
+    list_id = "copy-row-list"
+    cancel_id = "btn-copy-row-cancel"
+    ok_id = "btn-copy-row-ok"
+    ok_label = "Copy"
+
+    def __init__(self) -> None:
+        choices: list[tuple[RowCopyFormat, str]] = [
+            ("tsv", "TSV (tab-separated values)"),
+            ("csv", "CSV (comma-separated values)"),
+            ("json", "JSON (object)"),
+            ("sql", "SQL INSERT statement"),
+        ]
+        super().__init__("Copy Row", choices)
+
+    def _matches(self, item: Any, needle: str) -> bool:
+        return needle in item[0].lower() or needle in item[1].lower()
+
+    def _format_option(self, item: Any) -> str:
+        return item[1]
+
+    def _result_value(self, item: Any) -> RowCopyFormat:
+        return item[0]
 
 
 class CellDetailModal(BaseModal[Literal["edit"] | None]):

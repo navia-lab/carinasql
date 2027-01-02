@@ -45,7 +45,9 @@ from carinasql.sql_utils import (
     quote_ident,
 )
 from carinasql.ui.helpers import (
+    RowCopyFormat,
     copy_cell_value,
+    copy_row_values,
     detect_sql_language,
     export_rows,
     format_cell,
@@ -56,6 +58,7 @@ from carinasql.ui.helpers import (
 from carinasql.ui.modals import (
     CellDetailModal,
     ConfirmSqlModal,
+    CopyRowModal,
     CsvImportModal,
     EditCellModal,
     ExportConfig,
@@ -164,6 +167,7 @@ class TableTabPane(TabPane):
         Binding("ctrl+d", "duplicate_row", "Dup", show=False),
         Binding("v", "view_cell", "View", show=False),
         Binding("y", "copy_cell", "Copy", show=False),
+        Binding("Y", "copy_row", "Copy Row", show=False),
         Binding("p", "cycle_page_size", "Page Size", show=False),
         Binding("e", "edit_cell", "Edit"),
         Binding("n", "set_cell_null", "NULL", show=False),
@@ -587,6 +591,11 @@ class TableTabPane(TabPane):
         if self._in_text_input():
             return
         self.copy_selected_cell()
+
+    def action_copy_row(self) -> None:
+        if self._in_text_input() or not self._on_data_subtab():
+            return
+        self.open_copy_selected_row()
 
     async def _cycle_page_size_now(self) -> None:
         try:
@@ -1363,6 +1372,32 @@ class TableTabPane(TabPane):
         cell = self._selected_cell()
         if cell is not None:
             copy_cell_value(self, cell[1])
+
+    def open_copy_selected_row(self) -> None:
+        if not self.raw_rows or not self.columns:
+            self.notify("No row selected to copy.", severity="warning")
+            return
+        row_idx = self.query_one(".data-grid", DataTable).cursor_row
+        if row_idx < 0 or row_idx >= len(self.raw_rows):
+            self.notify("No row selected to copy.", severity="warning")
+            return
+        cols = list(self.columns)
+        row = tuple(self._effective_cell_value(row_idx, col) for col in cols)
+
+        def _on_fmt(fmt: RowCopyFormat | None) -> None:
+            if fmt is None:
+                return
+            copy_row_values(
+                self,
+                cols,
+                row,
+                fmt=fmt,
+                dialect=self.driver.dialect,
+                table=self.table_name,
+                schema=self.schema or None,
+            )
+
+        self.app.push_screen(CopyRowModal(), _on_fmt)
 
     def _open_import_csv_now(self) -> None:
         def _on_done(result: ImportResult | None) -> None:

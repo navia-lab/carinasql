@@ -34,6 +34,7 @@ from carinasql.state import (
     MAX_SIDEBAR_WIDTH,
     MIN_SIDEBAR_WIDTH,
     HistoryStore,
+    SavedQueryStore,
     SavedTab,
     WorkspaceState,
     WorkspaceStore,
@@ -50,6 +51,8 @@ from carinasql.ui.modals import (
     ObjectDdlModal,
     PasswordPromptModal,
     QuickJumpModal,
+    SavedQueriesModal,
+    SavedQuerySelection,
     SessionsModal,
     TransactionPromptModal,
 )
@@ -97,6 +100,7 @@ class CarinaApp(App[None]):
         Binding("f6", "cycle_focus", "Focus", priority=True),
         Binding("ctrl+g", "cycle_focus", "Focus", show=False, priority=True),
         Binding("ctrl+k", "quick_jump", "Jump", priority=True),
+        Binding("alt+q", "open_saved_queries", "Snippets", show=False, priority=True),
         Binding("ctrl+left", "prev_tab", "Prev Tab", show=False),
         Binding("ctrl+right", "next_tab", "Next Tab", show=False),
         Binding("ctrl+pageup", "prev_tab", "Prev Tab", show=False, priority=True),
@@ -122,6 +126,7 @@ class CarinaApp(App[None]):
         persist_initial: bool = False,
         workspace_store: WorkspaceStore | None = None,
         history_store: HistoryStore | None = None,
+        saved_query_store: SavedQueryStore | None = None,
     ) -> None:
         super().__init__()
         self._initial_profile = initial_profile
@@ -138,6 +143,11 @@ class CarinaApp(App[None]):
             history_store
             if history_store is not None
             else HistoryStore(config_dir / "history.json")
+        )
+        self.saved_query_store = (
+            saved_query_store
+            if saved_query_store is not None
+            else SavedQueryStore(config_dir / "saved_queries.json")
         )
         self.conn_mgr = ConnectionManager()
         self._opening_tabs: set[str] = set()
@@ -222,10 +232,11 @@ class CarinaApp(App[None]):
                                 "  Alt+C              Cancel query  |  [/]: results  |  Ctrl+O/S: open/save .sql\n"
                                 "  Alt+X              Run .sql script from disk  |  I: import CSV (table tab)\n"
                                 "  Alt+T / M / R      Toggle manual txn / Commit / Rollback  |  Alt+L: row limit\n"
-                                "  Alt+H              History  |  Tab / Ctrl+Space: autocomplete  |  x: export\n"
+                                "  Alt+H              History  |  Alt+Q/S: snippets  |  Tab / Ctrl+Space: complete\n"
+                                "  Result grid        /: filter  |  v: view  |  y: cell  |  Y: row  |  x: export\n"
                                 "  Table grid         /: filter (Enter/Ctrl+L/c) s: sort i: +row Ctrl+D: dup\n"
                                 "                     e: edit n: NULL d: del Ctrl+S: save u: revert g: FK\n"
-                                "                     v: view y: copy p: size [/]: page 1..5: sub-tabs"
+                                "                     v: view y: cell Y: row p: size [/]: page 1..5: sub-tabs"
                             ),
                             classes="welcome-body",
                         )
@@ -1175,6 +1186,7 @@ class CarinaApp(App[None]):
             driver=driver,
             initial_sql=initial_sql,
             history_store=self.history_store,
+            saved_query_store=self.saved_query_store,
             catalog_provider=lambda key=db_key: self.catalogs.get(key, SchemaCatalog({}, {})),
             on_state_changed=self.save_workspace,
             on_schema_changed=lambda: self.run_worker(self.refresh_sidebar(), exclusive=False),
@@ -1802,6 +1814,43 @@ class CarinaApp(App[None]):
         self, event: Sidebar.ObjectActionsRequested
     ) -> None:
         open_sidebar_actions(self, event.target)
+
+    def action_open_saved_queries(self) -> None:
+        if self.screen is not self.screen_stack[0]:
+            return
+        active_id = self._workspace_tabs.active
+        pane: Widget | None = None
+        if active_id:
+            try:
+                pane = self._workspace_tabs.get_pane(active_id)
+            except Exception:
+                pane = None
+        if isinstance(pane, QueryTabPane):
+            pane.open_saved_queries()
+            return
+        active_conn, _ = self._active_target()
+        drv = self.drivers.get(active_conn) if active_conn else None
+        active_dialect = drv.dialect if drv is not None else ""
+
+        def _on_picked(selection: SavedQuerySelection | None) -> None:
+            if selection is None:
+                return
+            self.run_worker(
+                self.open_query_tab(
+                    initial_sql=selection.query.sql,
+                    title=selection.query.name,
+                ),
+                exclusive=False,
+            )
+
+        self.push_screen(
+            SavedQueriesModal(
+                self.saved_query_store,
+                active_dialect=active_dialect,
+                allow_editor_actions=False,
+            ),
+            _on_picked,
+        )
 
     def action_open_command_palette(self) -> None:
         if self.screen is not self.screen_stack[0]:

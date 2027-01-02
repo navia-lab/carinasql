@@ -745,3 +745,39 @@ def test_sqlite_hardening_script_ddl_rollback_ro_uri_generated_col_and_ddl_filte
             ro.execute_query("PRAGMA query_only = OFF; CREATE TABLE hack (id INT);")
     finally:
         ro.close()
+
+
+def test_sqlite_parameterized_execute_and_export_query(tmp_path: Path) -> None:
+    db_path = ensure_demo_db(tmp_path / "demo.db")
+    drv = create_driver(ConnectionProfile(name="demo", dialect="sqlite", file_path=str(db_path)))
+    drv.connect()
+    try:
+        res = drv.execute_query(
+            "SELECT id, status FROM orders WHERE status = :st AND total >= :min_t "
+            "AND notes IS NOT :note ORDER BY id",
+            params={"st": "paid", "min_t": 100, "note": None},
+        )
+        assert res.is_tabular
+        assert res.result_sets[0].statement_params == {"st": "paid", "min_t": 100, "note": None}
+        assert all(r[1] == "paid" for r in res.rows)
+
+        like_res = drv.execute_query(
+            "SELECT name FROM customers WHERE email LIKE '%example.com' AND id = :id",
+            params={"id": 1},
+        )
+        assert like_res.rows == [("An Nguyen",)]
+
+        # Streaming export with bound parameters
+        exported: list[tuple] = []
+        count = drv.export_query(
+            "SELECT id, status FROM orders WHERE status = :st ORDER BY id",
+            lambda _cols, rows_iter: (exported.extend(rows_iter) or len(exported)),
+            params={"st": "paid"},
+        )
+        assert count > 0
+        assert all(r[1] == "paid" for r in exported)
+
+        with pytest.raises(DatabaseError, match=":missing"):
+            drv.execute_query("SELECT * FROM customers WHERE id = :missing", params={})
+    finally:
+        drv.close()

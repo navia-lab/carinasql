@@ -665,3 +665,213 @@ async def test_query_tab_null_cell_styling(tmp_path: Path) -> None:
         assert str(str_null) == "NULL"
         assert "italic" in str(sql_null.style)
         assert "italic" not in str(str_null.style)
+
+
+async def test_query_named_parameters_prompt_remember_and_explain(tmp_path: Path) -> None:
+    from tui_helpers import wait_modal, wait_until
+
+    from carinasql.ui.modals import QueryParamsModal
+
+    app, _ = make_demo_app(tmp_path)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await wait_until(pilot, lambda: bool(app.query(QueryTabPane)))
+        q_pane = app.query_one("#workspace-tabs", TabbedContent).query_one(QueryTabPane)
+        editor = q_pane.query_one(".query-editor", TextArea)
+        editor.focus()
+        await pilot.pause(0.05)
+        editor.load_text(
+            "SELECT id, name FROM customers WHERE id = :cid AND country = :country"
+        )
+
+        # Cancel modal does not execute
+        await pilot.press("f5")
+        await wait_modal(app, pilot, QueryParamsModal)
+        await pilot.click("#btn-param-cancel")
+        await wait_until(pilot, lambda: not isinstance(app.screen, QueryParamsModal))
+        assert q_pane.raw_rows == []
+
+        # Run with values and verify remembered values on subsequent run
+        await pilot.press("f5")
+        await wait_modal(app, pilot, QueryParamsModal)
+        app.screen.query_one("#param-val-0", Input).value = "1"
+        app.screen.query_one("#param-val-1", Input).value = "VN"
+        await pilot.pause(0.1)
+        assert "1" in str(app.screen.query_one("#param-preview", Static).render())
+        await pilot.click("#btn-param-ok")
+        await wait_until(pilot, lambda: len(q_pane.raw_rows) == 1)
+        assert q_pane.raw_rows == [(1, "An Nguyen")]
+
+        # Re-open remembers values and supports cycling type + NULL toggle
+        await pilot.press("f5")
+        await wait_modal(app, pilot, QueryParamsModal)
+        assert app.screen.query_one("#param-val-0", Input).value == "1"
+        assert app.screen.query_one("#param-val-1", Input).value == "VN"
+        # Toggle NULL on :country -> returns 0 rows
+        await pilot.click("#param-null-1")
+        await pilot.pause(0.05)
+        assert app.screen.query_one("#param-val-1", Input).disabled is True
+        await pilot.click("#btn-param-ok")
+        await wait_until(pilot, lambda: not isinstance(app.screen, QueryParamsModal))
+        await wait_until(pilot, lambda: q_pane.raw_rows == [])
+
+        # EXPLAIN with :param also prompts and executes
+        await pilot.press("f8")
+        await wait_modal(app, pilot, QueryParamsModal)
+        await pilot.click("#btn-param-ok")
+        await wait_until(pilot, lambda: not isinstance(app.screen, QueryParamsModal))
+        await wait_until(pilot, lambda: "EXPLAIN:" in str(q_pane.query_one(".query-status", Static).render()))
+
+
+async def test_saved_queries_crud_and_load_modes(tmp_path: Path) -> None:
+    from tui_helpers import wait_modal, wait_until
+
+    from carinasql.ui.modals import ConfirmSqlModal, SavedQueriesModal, SaveQueryModal
+
+    app, _ = make_demo_app(tmp_path)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await wait_until(pilot, lambda: bool(app.query(QueryTabPane)))
+        q_pane = app.query_one("#workspace-tabs", TabbedContent).query_one(QueryTabPane)
+        editor = q_pane.query_one(".query-editor", TextArea)
+        editor.focus()
+        await pilot.pause(0.05)
+        editor.load_text("SELECT * FROM customers WHERE id = :cid")
+
+        # Save snippet with Alt+S
+        await pilot.press("alt+s")
+        await wait_modal(app, pilot, SaveQueryModal)
+        app.screen.query_one("#sq-name", Input).value = "Customer Lookup"
+        app.screen.query_one("#sq-tags", Input).value = "users, lookup"
+        await pilot.pause(0.15)
+        await pilot.click("#btn-sq-save")
+        await wait_until(pilot, lambda: not isinstance(app.screen, SaveQueryModal))
+        assert len(app.saved_query_store.list_all()) == 1
+
+        # Open SavedQueriesModal via Alt+Q, verify metadata includes :cid, edit it
+        editor.load_text("SELECT 999")
+        await pilot.press("alt+q")
+        await wait_modal(app, pilot, SavedQueriesModal)
+        meta_text = str(app.screen.query_one("#saved-queries-meta", Static).render())
+        assert ":cid" in meta_text
+        await pilot.click("#btn-sq-edit")
+        await wait_modal(app, pilot, SaveQueryModal)
+        app.screen.query_one("#sq-name", Input).value = "Customer Lookup V2"
+        await pilot.pause(0.15)
+        await pilot.click("#btn-sq-save")
+        await wait_until(pilot, lambda: isinstance(app.screen, SavedQueriesModal))
+        assert app.saved_query_store.list_all()[0].name == "Customer Lookup V2"
+
+        # Replace editor content
+        await pilot.click("#btn-sq-load")
+        await wait_until(pilot, lambda: not isinstance(app.screen, SavedQueriesModal))
+        assert editor.text == "SELECT * FROM customers WHERE id = :cid"
+
+        # Insert mode
+        editor.load_text("-- ")
+        editor.move_cursor((0, 3))
+        await pilot.press("alt+q")
+        await wait_modal(app, pilot, SavedQueriesModal)
+        await pilot.click("#btn-sq-insert")
+        await wait_until(pilot, lambda: not isinstance(app.screen, SavedQueriesModal))
+        assert editor.text == "-- SELECT * FROM customers WHERE id = :cid"
+
+        # Global Alt+Q from Welcome tab opens in a new tab
+        tabs = app.query_one("#workspace-tabs", TabbedContent)
+        app.action_switch_tab_index(0)
+        await wait_until(pilot, lambda: tabs.active == "welcome-tab")
+        await pilot.pause(0.05)
+        await pilot.press("alt+q")
+        await wait_modal(app, pilot, SavedQueriesModal)
+        assert app.screen.query_one("#btn-sq-new-tab", Button).has_class("btn-primary")
+        await pilot.click("#btn-sq-new-tab")
+        await wait_until(pilot, lambda: len(list(app.query(QueryTabPane))) == 2)
+
+        # Delete snippet
+        await pilot.press("alt+q")
+        await wait_modal(app, pilot, SavedQueriesModal)
+        await pilot.click("#btn-sq-delete")
+        await wait_modal(app, pilot, ConfirmSqlModal)
+        await pilot.click("#btn-confirm-ok")
+        await wait_until(pilot, lambda: isinstance(app.screen, SavedQueriesModal))
+        await wait_until(pilot, lambda: app.saved_query_store.list_all() == [])
+        await pilot.click("#btn-sq-close")
+
+
+async def test_result_filter_copy_row_and_palette_commands(tmp_path: Path) -> None:
+    from tui_helpers import wait_modal, wait_until
+
+    from carinasql.ui.modals import CellDetailModal, CommandPaletteModal, CopyRowModal
+
+    app, _ = make_demo_app(tmp_path)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await wait_until(pilot, lambda: bool(app.query(QueryTabPane)))
+        q_pane = app.query_one("#workspace-tabs", TabbedContent).query_one(QueryTabPane)
+        editor = q_pane.query_one(".query-editor", TextArea)
+        editor.focus()
+        await pilot.pause(0.05)
+        editor.load_text(
+            "SELECT id, name FROM customers ORDER BY id LIMIT 5;\nSELECT id FROM customers LIMIT 2;"
+        )
+        await pilot.press("f5")
+        await wait_until(pilot, lambda: len(q_pane.raw_rows) == 5)
+
+        grid = q_pane.query_one(".query-grid", DataTable)
+        grid.focus()
+        await pilot.pause(0.05)
+
+        # '/' opens local result filter bar and filters rows
+        target_name = str(q_pane.raw_rows[3][1])
+        await pilot.press("slash")
+        filter_bar = q_pane.query_one(".result-filter-bar")
+        filter_inp = q_pane.query_one(".result-filter-input", Input)
+        assert not filter_bar.has_class("hidden")
+        assert app.focused is filter_inp
+
+        filter_inp.value = target_name.lower()
+        await wait_until(pilot, lambda: grid.row_count == 1)
+        assert "1/5" in str(q_pane.query_one(".result-filter-count", Static).render())
+
+        await pilot.press("enter")
+        assert app.focused is grid
+        grid.move_cursor(row=0, column=1)
+        await pilot.pause(0.05)
+
+        # 'y' and 'v' target the filtered row, not raw row 0
+        await pilot.press("y")
+        await wait_until(pilot, lambda: app.clipboard == target_name)
+
+        await pilot.press("v")
+        await wait_modal(app, pilot, CellDetailModal)
+        assert target_name in app.screen.query_one("#cell-detail-text", TextArea).text
+        await pilot.press("escape")
+        await wait_until(pilot, lambda: not isinstance(app.screen, CellDetailModal))
+
+        # 'Y' copies full row as JSON
+        await pilot.press("Y")
+        await wait_modal(app, pilot, CopyRowModal)
+        app.screen.query_one("#copy-row-filter", Input).value = "json"
+        await pilot.pause(0.05)
+        await pilot.press("enter")
+        await wait_until(pilot, lambda: target_name in app.clipboard and "{" in app.clipboard)
+
+        # Command palette exposes new commands
+        await pilot.press("ctrl+p")
+        await wait_modal(app, pilot, CommandPaletteModal)
+        pal_filter = app.screen.query_one("#palette-filter", Input)
+        pal_filter.value = "Clear Result Filter"
+        await pilot.pause(0.05)
+        await pilot.press("enter")
+        await wait_until(pilot, lambda: grid.row_count == 5)
+
+        # Filter resets when switching result set
+        await pilot.press("slash")
+        filter_inp.value = target_name.lower()
+        await wait_until(pilot, lambda: grid.row_count == 1)
+        await pilot.press("escape")
+        await wait_until(pilot, lambda: filter_bar.has_class("hidden") and grid.row_count == 5)
+
+        await pilot.press("slash")
+        filter_inp.value = target_name.lower()
+        await wait_until(pilot, lambda: grid.row_count == 1)
+        await pilot.press("enter")
+        await pilot.press("]")
+        await wait_until(pilot, lambda: filter_bar.has_class("hidden") and grid.row_count == 2)

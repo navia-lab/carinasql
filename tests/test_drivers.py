@@ -15,20 +15,25 @@ from carinasql.db.postgres import PostgresDriver
 class _FakeCursor:
     def __init__(self, rows: list[tuple[Any, ...]] | None = None, description: Any = None) -> None:
         self._rows = rows or []
+        self._offset = 0
         self.description = description
         self.rowcount = len(self._rows)
         self.executed: list[tuple[str, Any]] = []
 
     def execute(self, sql: str, params: Any = None) -> None:
+        self._offset = 0
         self.executed.append((sql, params))
 
     def fetchall(self) -> list[tuple[Any, ...]]:
         return list(self._rows)
 
     def fetchmany(self, size: int | None = None) -> list[tuple[Any, ...]]:
-        if size is None:
-            return list(self._rows)
-        return list(self._rows[:size])
+        if self._offset >= len(self._rows):
+            return []
+        end = len(self._rows) if size is None else min(len(self._rows), self._offset + size)
+        batch = list(self._rows[self._offset : end])
+        self._offset = end
+        return batch
 
     def fetchone(self) -> tuple[Any, ...] | None:
         return self._rows[0] if self._rows else None
@@ -1438,3 +1443,35 @@ def test_mysql_expression_index_and_ssh_cancel_snapshot(monkeypatch: Any) -> Non
     ssh_drv._thread_id = 42
     ssh_drv._effective_port = 0
     assert ssh_drv.cancel_query() is False
+
+
+def test_postgres_and_mysql_parameter_binding_escapes_percent(monkeypatch: Any) -> None:
+    pg_cur = _FakeCursor(rows=[(1, "alice")], description=[types.SimpleNamespace(name="id"), types.SimpleNamespace(name="name")])
+    pg = PostgresDriver(ConnectionProfile(name="pg", dialect="postgresql", database="app"))
+    pg._conn = _FakeConn(pg_cur)
+    res_pg = pg.execute_query(
+        "SELECT id, name FROM users WHERE name LIKE '%a%' AND id = :id",
+        params={"id": 1},
+    )
+    assert res_pg.rows == [(1, "alice")]
+    assert pg_cur.executed[0] == (
+        "SELECT id, name FROM users WHERE name LIKE '%%a%%' AND id = %s",
+        [1],
+    )
+
+    my_cur = _FakeCursor(rows=[(2, "bob")], description=[("id",), ("name",)])
+    fake_pymysql = types.ModuleType("pymysql")
+    fake_pymysql.cursors = types.SimpleNamespace(SSCursor=lambda _conn: my_cur)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pymysql", fake_pymysql)
+
+    my = MySQLDriver(ConnectionProfile(name="my", dialect="mysql", database="app"))
+    my._conn = _FakeConn(my_cur)
+    my.export_query(
+        "SELECT id, name FROM users WHERE name LIKE '%b%' AND id = :id",
+        lambda _cols, rows_iter: len(list(rows_iter)),
+        params={"id": 2},
+    )
+    assert my_cur.executed[0] == (
+        "SELECT id, name FROM users WHERE name LIKE '%%b%%' AND id = %s",
+        [2],
+    )

@@ -681,3 +681,35 @@ async def test_audit_regressions_json_dict_pk_null_subtabs_and_fk_skip_null(
             assert "alpha" in opt_text and "empty" not in opt_text
         finally:
             drv.fetch_page = orig_fetch  # type: ignore[method-assign]
+
+
+async def test_table_copy_row_reflects_staged_edits(tmp_path: Path) -> None:
+    from carinasql.ui.modals import CopyRowModal
+
+    app, _ = make_demo_app(tmp_path)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await wait_until(pilot, lambda: bool(app.drivers))
+        conn_id = next(iter(app.drivers.keys()))
+        pane = await open_table_and_wait(app, pilot, conn_id, "main", "customers", "table")
+
+        grid = pane.query_one(".data-grid", DataTable)
+        grid.move_cursor(row=0, column=1)
+        await pilot.pause(0.05)
+
+        pane.open_edit_selected_cell()
+        await wait_modal(app, pilot, EditCellModal)
+        app.screen.query_one("#edit-cell-input", Input).value = "Staged Copy Name"
+        await pilot.click("#btn-edit-apply")
+        await wait_until(pilot, lambda: pane.has_staged_changes())
+
+        grid.focus()
+        await pilot.pause(0.05)
+        await pilot.press("Y")
+        await wait_modal(app, pilot, CopyRowModal)
+        app.screen.query_one("#copy-row-filter", Input).value = "sql"
+        await pilot.pause(0.05)
+        await pilot.press("enter")
+        await wait_until(
+            pilot,
+            lambda: "INSERT INTO" in app.clipboard and "Staged Copy Name" in app.clipboard,
+        )

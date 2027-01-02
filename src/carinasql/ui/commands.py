@@ -36,6 +36,7 @@ def collect_palette_commands(app: CarinaApp) -> list[PaletteCommand]:
     commands: list[PaletteCommand] = [
         PaletteCommand("ws.new_conn", "Workspace", "New Connection", "Ctrl+N", "connect add database", app.action_new_connection),
         PaletteCommand("ws.new_query", "Workspace", "New SQL Query Tab", "Ctrl+T", "editor script sql", app.action_new_query_tab),
+        PaletteCommand("ws.saved_queries", "Workspace", "Saved Queries...", "Alt+Q", "snippets bookmarks library", app.action_open_saved_queries),
         PaletteCommand("ws.quick_jump", "Workspace", "Jump to Table / View", "Ctrl+K", "search open table", app.action_quick_jump),
         PaletteCommand("ws.close_tab", "Workspace", "Close Active Tab", "Ctrl+W", "remove", app.action_close_active_tab),
         PaletteCommand("ws.prev_tab", "Workspace", "Previous Tab", "Ctrl+PageUp", "switch left", app.action_prev_tab),
@@ -165,6 +166,7 @@ def _table_commands(pane: TableTabPane) -> list[PaletteCommand]:
             PaletteCommand("tbl.reload", "Table", "Reload Table", "r", "refresh", lambda p=pane: p._run_guarded(p.reload_all)),
             PaletteCommand("tbl.view_cell", "Table", "View Cell Value", "v", "detail json", pane.open_view_selected_cell),
             PaletteCommand("tbl.copy_cell", "Table", "Copy Cell Value", "y", "clipboard", pane.copy_selected_cell),
+            PaletteCommand("tbl.copy_row", "Table", "Copy Row...", "Y", "clipboard tsv csv json sql", pane.open_copy_selected_row),
             PaletteCommand("tbl.follow_fk", "Table", "Follow Foreign Key", "g", "fk navigate", pane.follow_selected_fk),
             PaletteCommand("tbl.subtab_data", "Table", "Show Data Sub-Tab", "1", "grid", lambda p=pane: p.select_subtab(0)),
             PaletteCommand("tbl.subtab_cols", "Table", "Show Columns Sub-Tab", "2", "schema", lambda p=pane: p.select_subtab(1)),
@@ -235,10 +237,22 @@ def _query_commands(pane: QueryTabPane) -> list[PaletteCommand]:
     cmds.extend(
         [
             PaletteCommand("qry.history", "Query", "Query History...", "Alt+H", "recent past", pane.action_open_history),
+            PaletteCommand("qry.save_snippet", "Query", "Save Query as Snippet...", "Alt+S", "bookmark library", pane.open_save_query),
+            PaletteCommand("qry.saved_queries", "Query", "Saved Queries...", "Alt+Q", "snippets bookmarks library", pane.open_saved_queries),
+            PaletteCommand("qry.filter_results", "Query", "Filter Results", "/", "search rows grid", pane.open_result_filter),
+        ]
+    )
+    if pane._result_filter_text:
+        cmds.append(
+            PaletteCommand("qry.clear_result_filter", "Query", "Clear Result Filter", "c", "reset search", pane.clear_result_filter)
+        )
+    cmds.extend(
+        [
             PaletteCommand("qry.prev_set", "Query", "Previous Result Set", "[", "results", lambda p=pane: p.step_result_set(-1)),
             PaletteCommand("qry.next_set", "Query", "Next Result Set", "]", "results", lambda p=pane: p.step_result_set(1)),
             PaletteCommand("qry.view_cell", "Query", "View Cell Value", "v", "detail json", pane.open_view_selected_cell),
             PaletteCommand("qry.copy_cell", "Query", "Copy Cell Value", "y", "clipboard", pane.copy_selected_cell),
+            PaletteCommand("qry.copy_row", "Query", "Copy Row...", "Y", "clipboard tsv csv json sql", pane.open_copy_selected_row),
             PaletteCommand("qry.export", "Query", "Export Results...", "x", "csv json sql", pane.open_export),
             PaletteCommand("qry.shrink_editor", "Query", "Shrink Editor", "Ctrl+Up", "resize split", lambda p=pane: p.action_resize_editor(-5)),
             PaletteCommand("qry.grow_editor", "Query", "Grow Editor", "Ctrl+Down", "resize split", lambda p=pane: p.action_resize_editor(5)),

@@ -582,11 +582,24 @@ def format_sql(sql: str, *, dialect: str = "sqlite") -> str:
     from sqlglot.errors import SqlglotError
 
     sg_dialect = sqlglot_dialect_name(dialect)
+    write_dialect: str | type = sg_dialect
+    if dialect == "postgresql":
+        from sqlglot import exp
+        from sqlglot.dialects.postgres import Postgres
+
+        class _PostgresColonParams(Postgres):
+            class Generator(Postgres.Generator):
+                def placeholder_sql(self, expression: exp.Placeholder) -> str:
+                    if expression.this and not expression.args.get("jdbc"):
+                        return f":{expression.name}"
+                    return super().placeholder_sql(expression)
+
+        write_dialect = _PostgresColonParams
     try:
         statements = sqlglot.transpile(
             sql,
             read=sg_dialect,
-            write=sg_dialect,
+            write=write_dialect,
             pretty=True,
         )
     except SqlglotError as exc:
